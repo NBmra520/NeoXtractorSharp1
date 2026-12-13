@@ -156,3 +156,5 @@ src/
 本ツールは学習・研究目的に限定されます。
 
 サードパーティ製コンポーネントはそれぞれのライセンスに従います。詳細は [`licenses/`](licenses)（LibVLC LGPL-2.1-or-later、ww2ogg）を参照してください。本プロジェクト自体は [AGPL-3.0](LICENSE) で公開されています。
+
+Platinum ADPCM デコーダーは [vgmstream](https://github.com/vgmstream/vgmstream) の実装を参考にしています。GUI と CLI の両方に [vgmstream のライセンス](licenses/LICENSE.vgmstream.txt) を同梱しています。

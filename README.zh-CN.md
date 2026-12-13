@@ -156,3 +156,5 @@ src/
 本工具仅用于学习研究目的。
 
 第三方组件遵循各自许可证，详见 [`licenses/`](licenses)（LibVLC LGPL-2.1-or-later、ww2ogg）。本项目以 [AGPL-3.0](LICENSE) 发布。
+
+Platinum ADPCM 解码器参考了 [vgmstream](https://github.com/vgmstream/vgmstream) 的实现。GUI 和 CLI 均附带 [vgmstream 许可证](licenses/LICENSE.vgmstream.txt)。

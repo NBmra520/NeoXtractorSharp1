@@ -3,9 +3,7 @@ using System.Buffers.Binary;
 namespace NeoXtractor.Core.Audio.Wwise;
 
 /// <summary>
-/// Plain PCM WEM -> 16-bit PCM WAV (core/wem/pcm.py). Handles the codecs that
-/// can be converted losslessly by reinterpretation (PCM 8/16/24/32-bit and
-/// IEEE float) and raises WemError for ADPCM, which would need a real decoder.
+/// WEM metadata and 16-bit WAV output for PCM, IEEE float and Platinum ADPCM.
 /// </summary>
 public static class WemPcm
 {
@@ -112,6 +110,10 @@ public static class WemPcm
         {
             codec = "pcm";
         }
+        else if (formatTag == WemPtAdpcm.FormatTag)
+        {
+            codec = "ptadpcm";
+        }
         else if (IsAdpcmTag(formatTag))
         {
             codec = "adpcm";
@@ -135,6 +137,11 @@ public static class WemPcm
                 blockAlign = (ushort)(channels * bytesPerSample);
             }
             frames = dataSize / (channels * bytesPerSample);
+        }
+        else if (codec == "ptadpcm")
+        {
+            bytesPerSample = 0;
+            frames = WemPtAdpcm.CountFrames(channels, sampleRate, blockAlign, bitsPerSample, dataSize);
         }
         else if (codec == "adpcm")
         {
@@ -311,13 +318,20 @@ public static class WemPcm
     /// <summary>Canonical 44-byte-header 16-bit PCM WAV (WavConverter.WritePcmWav).</summary>
     public static byte[] WritePcmWav(byte[] pcm16, int channels, int sampleRate)
     {
+        var output = CreatePcmWav(pcm16.Length, channels, sampleRate);
+        pcm16.CopyTo(output, 44);
+        return output;
+    }
+
+    internal static byte[] CreatePcmWav(int pcmLength, int channels, int sampleRate)
+    {
         const int bitsPerSample = 16;
         var blockAlign = channels * (bitsPerSample / 8);
         var byteRate = sampleRate * blockAlign;
 
-        var header = new byte[44];
+        var header = new byte[checked(44 + pcmLength)];
         "RIFF"u8.CopyTo(header);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4), (uint)(36 + pcm16.Length));
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4), (uint)(36 + pcmLength));
         "WAVE"u8.CopyTo(header.AsSpan(8, 4));
         "fmt "u8.CopyTo(header.AsSpan(12, 4));
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16, 4), 16);
@@ -328,19 +342,20 @@ public static class WemPcm
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(32, 2), (ushort)blockAlign);
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(34, 2), bitsPerSample);
         "data"u8.CopyTo(header.AsSpan(36, 4));
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(40, 4), (uint)pcm16.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(40, 4), (uint)pcmLength);
 
-        var output = new byte[44 + pcm16.Length];
-        header.CopyTo(output, 0);
-        pcm16.CopyTo(output, 44);
-        return output;
+        return header;
     }
 
-    /// <summary>Convert a PCM WEM to 16-bit PCM WAV bytes; WemError for other codecs.</summary>
+    /// <summary>Convert a PCM or Platinum ADPCM WEM to 16-bit PCM WAV bytes; WemError for other codecs.</summary>
     public static byte[] ToWav(byte[] data)
     {
         var info = ParsePcmWem(data);
 
+        if (info.Codec == "ptadpcm")
+        {
+            return WemPtAdpcm.ToWav(data, info);
+        }
         if (info.Codec == "adpcm")
         {
             throw new WemError($"ADPCM WEM decoding is not supported (format tag 0x{info.FormatTag:X4})");
