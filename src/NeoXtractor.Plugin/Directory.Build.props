@@ -1,4 +1,5 @@
 <Project>
+  <Import Project="../Directory.Build.props" />
 
   <!-- Shared settings for every game plugin project under this folder. -->
   <PropertyGroup>

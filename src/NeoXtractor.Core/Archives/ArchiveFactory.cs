@@ -43,6 +43,11 @@ public static class ArchiveFactory
     public static IArchiveReader Open(string path, NpkReadOptions? options = null,
         WpkOpenOptions? wpkOptions = null)
     {
+        if (wpkOptions?.GameId is { Length: > 0 } id && GamePlugins.Get(id) is IFolderArchiveProvider folder)
+        {
+            return folder.OpenFolder(path);
+        }
+
         Span<byte> magic = stackalloc byte[4];
         using (var probe = SharedFile.OpenRead(path))
         {

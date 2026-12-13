@@ -5,7 +5,7 @@ namespace NeoXtractor.Cli;
 
 internal static class Program
 {
-    private static int Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
         if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
         {
@@ -42,9 +42,9 @@ internal static class Program
             return command switch
             {
                 "list" => ArchiveCommands.List(options),
-                "extract" => ArchiveCommands.Extract(options),
+                "extract" => await ArchiveCommands.ExtractAsync(options),
                 "image" => ImageCommand.Run(options),
-                "audio" => AudioCommand.Run(options),
+                "audio" => await AudioCommand.RunAsync(options),
                 "nbs" => NbsCommand.Run(options),
                 "bindict" => BindictCommand.Run(options),
                 "mesh" => MeshCommand.Run(options),
@@ -73,7 +73,7 @@ internal static class Program
             Usage:
               neoxtractor-cli info     <archive> [--config <json>]
               neoxtractor-cli list     <archive> [--config <json>] [--filter <glob>]
-              neoxtractor-cli extract  <archive> [-o <dir>] [--config <json>] [--filter <glob>] [--raw]
+              neoxtractor-cli extract  <archive> [-o <dir>] [--config <json>] [--filter <glob>] [--raw] [--textures-to-png]
               neoxtractor-cli image    <texture|archive> [-o <png>] [--ext <ext>|--entry <id|name>]
               neoxtractor-cli audio    <wem|bnk|fsb> [-o <out>] [--target ogg|opus|wav] [--list]
               neoxtractor-cli nbs      <nbs> [-o <ivf|mkv>] [--to ivf|mkv|info]
@@ -98,6 +98,8 @@ internal static class Program
               -o, --out <path>    Output directory for extract / output path for image/audio/nbs
               --ext <ext>         Override texture extension for the image command
               --entry <id|name>   Convert one archive entry instead of a raw texture file
+              --textures-to-png   Convert supported textures to PNG during extract (ignored with --raw)
+              --jobs <n>          Concurrent extract/audio workers (0 auto, 1 serial, up to 32)
               --target <t>        Force audio target (ogg/opus/wav); default: probe decides
               --list              List embedded bank media instead of extracting
               --raw               Export original source bytes instead of decoded data

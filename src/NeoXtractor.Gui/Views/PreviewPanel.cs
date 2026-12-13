@@ -27,6 +27,8 @@ public sealed class PreviewPanel : UserControl
     private readonly TextBlock _details = new() { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly ComboBox _selector = new() { Width = 142 };
     private readonly Button _export = new() { Content = "Export", IsEnabled = false };
+    private readonly Button _exportPng;
+    private readonly StackPanel _exportButtons = new() { Orientation = Orientation.Horizontal };
     private readonly Button _openViewer = new() { Content = "Open viewer", IsEnabled = false };
     private readonly WrapPanel _actions = new() { IsVisible = false };
     private readonly TextBlock _message = new()
@@ -72,6 +74,9 @@ public sealed class PreviewPanel : UserControl
         _details[!TextBlock.ForegroundProperty] = new DynamicResourceExtension("TextSecondaryBrush");
         _selector.Margin = new Thickness(0, 0, 6, 4);
         _export.Margin = _selector.Margin;
+        _exportPng = _viewers.OfType<TextureViewer>().Single().DetachPngButton();
+        _exportPng.Margin = _selector.Margin;
+        _exportPng.IsVisible = false;
         _openViewer.Margin = new Thickness(0, 0, 0, 4);
         _export.Click += (_, _) => ExportRequested?.Invoke();
         _openViewer.Click += (_, _) =>
@@ -82,7 +87,9 @@ public sealed class PreviewPanel : UserControl
             }
         };
         _actions.Children.Add(_selector);
-        _actions.Children.Add(_export);
+        _exportButtons.Children.Add(_export);
+        _exportButtons.Children.Add(_exportPng);
+        _actions.Children.Add(_exportButtons);
         _actions.Children.Add(_openViewer);
         var header = new Border
         {
@@ -210,7 +217,9 @@ public sealed class PreviewPanel : UserControl
     private void UpdateActions()
     {
         _selector.IsEnabled = _actionsEnabled;
-        _export.IsEnabled = _actionsEnabled && _currentEntry is not null;
+        _exportButtons.IsEnabled = _actionsEnabled && _currentEntry is not null;
+        _export.IsEnabled = _currentEntry is not null;
+        _exportPng.IsVisible = _currentViewer is TextureViewer;
         _openViewer.IsEnabled = _actionsEnabled && _currentViewer is not null;
     }
 

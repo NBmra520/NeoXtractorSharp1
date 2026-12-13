@@ -15,6 +15,14 @@ namespace NeoXtractor.Core.Images;
 /// </summary>
 public static class TextureConverter
 {
+    private static readonly HashSet<string> KernelExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "dds", "psd", "pvr", "ktx", "ktx_low", "astc", "cbk",
+    };
+
+    public static bool Supports(ReadOnlySpan<byte> data, string extension) =>
+        KernelExtensions.Contains(extension) || data.StartsWith("CompBlks"u8);
+
     /// <summary>Identify and convert image data to an ImageData (convert_image).</summary>
     public static ImageData Convert(byte[] data, string extension)
     {

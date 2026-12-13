@@ -37,7 +37,8 @@ public sealed class VideoViewer : ViewerBase
     private string? _previewPath;
     private double _duration;
     private bool _suppressSlider;
-    private bool _playerReady;
+    private Task _release = Task.CompletedTask;
+    private Task? _stopTask;
     private int _loadGeneration;
 
     public VideoViewer()
@@ -51,7 +52,7 @@ public sealed class VideoViewer : ViewerBase
 
         _slider.ValueChanged += (_, _) =>
         {
-            if (_suppressSlider || MediaPlayer is null)
+            if (_suppressSlider || _stopTask is not null || MediaPlayer is null)
             {
                 return;
             }
@@ -117,7 +118,7 @@ public sealed class VideoViewer : ViewerBase
 
     private bool EnsurePlayer()
     {
-        if (_playerReady)
+        if (_mediaPlayer is not null)
         {
             return true;
         }
@@ -150,7 +151,6 @@ public sealed class VideoViewer : ViewerBase
         });
         _mediaPlayer = player;
         _videoView.MediaPlayer = player;
-        _playerReady = true;
         SetVolume();
         return true;
     }
@@ -158,7 +158,7 @@ public sealed class VideoViewer : ViewerBase
     public override void SetFile(ArchiveEntry entry)
     {
         UnloadFile();
-        ApplyPrepared(Prepare(entry));
+        _ = FinishLoadAsync(Prepare(entry), _loadGeneration);
     }
 
     public override async Task SetFileAsync(ArchiveEntry entry)
@@ -166,19 +166,35 @@ public sealed class VideoViewer : ViewerBase
         UnloadFile();
         var generation = _loadGeneration;
         var prepared = await Task.Run(() => Prepare(entry));
+        await FinishLoadAsync(prepared, generation);
+    }
+
+    private async Task FinishLoadAsync(PreparedVideo prepared, int generation)
+    {
+        await _release;
         if (generation != _loadGeneration)
         {
-            TryDeleteFile(prepared.Path);
+            if (prepared.IsTemporary)
+            {
+                TryDeleteFile(prepared.Path);
+            }
             return;
         }
 
-        ApplyPrepared(prepared);
+        try
+        {
+            ApplyPrepared(prepared);
+        }
+        catch (Exception exception)
+        {
+            _status.Text = $"Cannot open video: {exception.Message}";
+        }
     }
 
     internal void OpenLocalMp4(string path)
     {
         UnloadFile();
-        ApplyPrepared(new PreparedVideo(path, IsTemporary: false));
+        _ = FinishLoadAsync(new PreparedVideo(path, IsTemporary: false), _loadGeneration);
     }
 
     private sealed record PreparedVideo(string Path, bool IsTemporary, NbsVideoData? Nbs = null);
@@ -266,9 +282,25 @@ public sealed class VideoViewer : ViewerBase
     public override void UnloadFile()
     {
         _loadGeneration++;
-        Stop();
-        ReleasePlayer();
-        DeletePreview();
+        _timer.Stop();
+        _play.Content = "Play";
+        _slider.IsEnabled = false;
+        if (_mediaPlayer is { } player)
+        {
+            var media = _media;
+            var path = _previewPath;
+            var stop = _stopTask ?? StopNativeAsync(player);
+            _mediaPlayer = null;
+            _media = null;
+            _previewPath = null;
+            _stopTask = null;
+            _release = ReleasePlayerAsync(player, media, path, stop);
+        }
+        else
+        {
+            DeletePreview();
+        }
+        _slider.Value = 0;
         _video = null;
         _duration = 0;
         _info.Text = "No video loaded.";
@@ -285,13 +317,15 @@ public sealed class VideoViewer : ViewerBase
 
     private void TogglePlay()
     {
-        if (_mediaPlayer is null || _media is null)
+        if (_mediaPlayer is null || _media is null || _stopTask is { IsCompleted: false })
         {
             return;
         }
 
         try
         {
+            _stopTask = null;
+            SetVolume();
             if (_mediaPlayer.IsPlaying)
             {
                 _mediaPlayer.Pause();
@@ -315,40 +349,79 @@ public sealed class VideoViewer : ViewerBase
 
     private void Stop()
     {
+        if (_mediaPlayer is not { } player || _stopTask is not null)
+        {
+            return;
+        }
+
         _timer.Stop();
+        _play.Content = "Play";
+        _play.IsEnabled = _stop.IsEnabled = _slider.IsEnabled = false;
+        _stopTask = StopNativeAsync(player);
+        _slider.Value = 0;
+        _time.Text = $"0:00 / {FormatTime(_duration)}";
+        _ = EnableReplayAsync(player, _stopTask);
+    }
+
+    private async Task EnableReplayAsync(MediaPlayer player, Task stop)
+    {
+        await stop;
+        if (ReferenceEquals(player, _mediaPlayer) && ReferenceEquals(stop, _stopTask))
+        {
+            _play.IsEnabled = _stop.IsEnabled = true;
+        }
+    }
+
+    // LibVLC joins its video output during Stop. The native window still needs
+    // the Avalonia message loop while the output thread is shutting down.
+    private static async Task StopNativeAsync(MediaPlayer player)
+    {
         try
         {
-            _mediaPlayer?.Stop();
+            await Task.Run(player.Stop);
         }
         catch (Exception exception)
         {
-            _status.Text = $"Stop failed: {exception.Message}";
+            NeoXtractor.Core.Infrastructure.Log.Warning($"Video stop failed: {exception.Message}");
         }
-        _play.Content = "Play";
-        _suppressSlider = true;
-        _slider.Value = 0;
-        _suppressSlider = false;
-        _time.Text = $"{FormatTime(0)} / {FormatTime(_duration)}";
     }
 
-    /// <summary>Tear the player down so the next file starts from a clean vout.</summary>
-    private void ReleasePlayer()
+    private async Task ReleasePlayerAsync(MediaPlayer player, Media? media, string? path, Task stop)
     {
-        _videoView.MediaPlayer = null;
-        if (_mediaPlayer is { } player)
+        try
         {
-            player.Media = null;
-            player.Dispose();
+            await stop;
+            try
+            {
+                _videoView.MediaPlayer = null;
+            }
+            finally
+            {
+                await Task.Run(() =>
+                {
+                    using (media)
+                    {
+                        player.Dispose();
+                    }
+                });
+            }
         }
-        _mediaPlayer = null;
-        _media?.Dispose();
-        _media = null;
-        _playerReady = false;
+        catch (Exception exception)
+        {
+            NeoXtractor.Core.Infrastructure.Log.Warning($"Video cleanup failed: {exception.Message}");
+        }
+        finally
+        {
+            if (path is not null)
+            {
+                TryDeleteFile(path);
+            }
+        }
     }
 
     private void Tick()
     {
-        if (_mediaPlayer is null)
+        if (_mediaPlayer is null || _stopTask is not null)
         {
             return;
         }
@@ -382,7 +455,7 @@ public sealed class VideoViewer : ViewerBase
 
     private void SetVolume()
     {
-        if (_mediaPlayer is null)
+        if (_mediaPlayer is null || _stopTask is not null)
         {
             return;
         }

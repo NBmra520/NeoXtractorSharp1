@@ -15,6 +15,10 @@ internal sealed class ArchiveSession(IArchiveReader reader, string? gameId) : IA
 
     public Task<T> RunAsync<T>(
         Func<IArchiveReader, CancellationToken, T> operation, CancellationToken cancellationToken = default)
+        => RunOperationAsync((reader, token) => Task.FromResult(operation(reader, token)), cancellationToken);
+
+    public Task<T> RunOperationAsync<T>(
+        Func<IArchiveReader, CancellationToken, Task<T>> operation, CancellationToken cancellationToken = default)
     {
         lock (_gate)
         {
@@ -27,12 +31,12 @@ internal sealed class ArchiveSession(IArchiveReader reader, string? gameId) : IA
                 if (!cancellationToken.CanBeCanceled)
                 {
                     token.ThrowIfCancellationRequested();
-                    return operation(Reader, token);
+                    return await operation(Reader, token).ConfigureAwait(false);
                 }
 
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
                 linked.Token.ThrowIfCancellationRequested();
-                return operation(Reader, linked.Token);
+                return await operation(Reader, linked.Token).ConfigureAwait(false);
             });
 
             // A failed caller must not prevent subsequent work or disposal.

@@ -7,7 +7,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>0.1.0</Version>
     <AssemblyName>neoxtractor-cli</AssemblyName>
   </PropertyGroup>
 
