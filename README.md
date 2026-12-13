@@ -156,3 +156,5 @@ Open an issue on the [issue tracker](https://github.com/NeoXtractor/NeoXtractorS
 This tool is limited for educational purposes.
 
 Third-party components keep their own licenses, see [`licenses/`](licenses) (LibVLC LGPL-2.1-or-later, ww2ogg). The project itself is released under the [AGPL-3.0](LICENSE).
+
+The Platinum ADPCM decoder is based on [vgmstream](https://github.com/vgmstream/vgmstream). Both the GUI and CLI include the [vgmstream license](licenses/LICENSE.vgmstream.txt).
