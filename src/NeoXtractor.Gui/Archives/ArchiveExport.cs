@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Audio;
 using NeoXtractor.Core.Infrastructure;
@@ -9,24 +10,25 @@ internal readonly record struct ArchiveExportItem(int Index, ArchiveEntryHandle 
 
 internal readonly record struct ArchiveExportOptions(bool Decoded, string AudioTarget, string VideoTarget)
 {
+    public bool TexturesToPng { get; init; }
+    public string? SourceFolder { get; init; }
+    public string? GameId { get; init; }
     public string? NbsOnlyTarget { get; init; }
 }
 
 internal static class ArchiveExport
 {
-    public static IReadOnlyList<string> Run(
+    public static async Task<IReadOnlyList<string>> RunAsync(
         IReadOnlyList<ArchiveExportItem> items,
         string destination,
         ArchiveExportOptions options,
-        IProgress<int> progress,
+        bool concurrent, int jobs, IProgress<int> progress,
         CancellationToken cancellationToken)
     {
-        var failures = new List<string>();
-        for (var i = 0; i < items.Count; i++)
+        var failures = new ConcurrentQueue<string>();
+        var batch = new BatchExport(jobs, options.SourceFolder);
+        await batch.RunAsync(items.Count, concurrent, i => BatchExport.Estimate(items[i].Handle.Info), async (i, token) =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            progress.Report(i);
-
             var (index, handle, displayName, previous) = items[i];
             var filename = displayName;
             try
@@ -45,38 +47,42 @@ internal static class ArchiveExport
                         entry.Filename = cachedName;
                     }
                 }
-                cancellationToken.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
 
                 if (entry.GetLoadError() is { } error)
                 {
-                    failures.Add($"{filename}: {error}");
-                    continue;
+                    failures.Enqueue($"{filename}: {error}");
+                    return;
                 }
                 if (options.NbsOnlyTarget is not null &&
                     !entry.Extension.Equals("nbs", StringComparison.OrdinalIgnoreCase))
                 {
-                    continue;
+                    return;
                 }
 
-                WriteEntry(destination, index, entry, options, failures, cancellationToken);
+                await WriteEntryAsync(destination, index, entry, options, failures, batch, i, concurrent && items.Count == 1, token);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException))
             {
                 Log.Warning($"Export failed for {filename}: {exception.Message}");
-                failures.Add($"{filename}: {exception.Message}");
+                failures.Enqueue($"{filename}: {exception.Message}");
             }
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        progress.Report(items.Count);
-        return failures;
+        }, cancellationToken, progress);
+        return failures.ToArray();
     }
 
-    private static void WriteEntry(
+    private static async Task WriteEntryAsync(
         string root, int index, ArchiveEntry entry, ArchiveExportOptions options,
-        List<string> failures, CancellationToken cancellationToken)
+        ConcurrentQueue<string> failures, BatchExport batch, int item, bool parallelTracks, CancellationToken cancellationToken)
     {
-        var relative = ArchiveExportPath.FromEntryName(entry.GetExportFilename(options.Decoded), $"unknown_file_{index}");
+        Task WriteFile(string path, byte[] data) => batch.WriteAsync(path, data, item, cancellationToken);
+
+        var filename = entry.GetExportFilename(options.Decoded);
+        if (options.Decoded)
+        {
+            filename = AudioBank.ResolveWemPath(filename, options.GameId);
+        }
+        var relative = ArchiveExportPath.FromEntryName(filename, $"unknown_file_{index}");
         var output = Path.Combine(root, relative);
 
         if (options.NbsOnlyTarget is { } kind)
@@ -85,7 +91,7 @@ internal static class ArchiveExport
             var payload = kind == "mp3" ? video.Audio?.Mp3 : Nbs.ToMkv(video);
             if (payload is not null)
             {
-                WriteFile(Path.ChangeExtension(output, kind), payload);
+                await WriteFile(Path.ChangeExtension(output, kind), payload);
             }
 
             return;
@@ -97,48 +103,30 @@ internal static class ArchiveExport
             if (options.AudioTarget != "origin" && extension == "wem")
             {
                 var clip = new AudioClip(entry.Data, "wem").ConvertTo(options.AudioTarget);
-                WriteFile(Path.ChangeExtension(output, clip.Extension), clip.Data);
+                await WriteFile(Path.ChangeExtension(output, clip.Extension), clip.Data);
                 return;
             }
 
             if (options.AudioTarget != "origin" && AudioBank.IsBankExtension(extension))
             {
-                var bank = AudioBank.Open(entry.Data);
+                var bank = AudioBank.Open(entry.Data, options.GameId, entry.Filename);
                 var folder = Path.Combine(Path.GetDirectoryName(output) ?? root, Path.GetFileNameWithoutExtension(output));
-                for (var trackIndex = 0; trackIndex < bank.Tracks.Count; trackIndex++)
+                await batch.ExportTracksAsync(bank, folder, options.AudioTarget, error =>
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var track = bank.Tracks[trackIndex];
-                    try
-                    {
-                        var clip = bank.ReadTrack(trackIndex).ConvertTo(options.AudioTarget);
-                        cancellationToken.ThrowIfCancellationRequested();
-                        WriteFile(Path.Combine(folder, $"{track.FileStem}.{clip.Extension}"), clip.Data);
-                    }
-                    catch (Exception exception) when (exception is not OperationCanceledException)
-                    {
-                        var failure = $"{entry.Filename} ({track.Name}): {exception.Message}";
-                        Log.Warning($"Export failed for {failure}");
-                        failures.Add(failure);
-                    }
-                }
-
+                    var failure = $"{entry.Filename}: {error}";
+                    Log.Warning($"Export failed for {failure}");
+                    failures.Enqueue(failure);
+                }, cancellationToken, item, parallelTracks);
                 return;
             }
 
             if (options.VideoTarget != "origin" && extension == "nbs")
             {
-                WriteFile(Path.ChangeExtension(output, options.VideoTarget), ExportFormats.NbsVideo(entry.Data, options.VideoTarget));
+                await WriteFile(Path.ChangeExtension(output, options.VideoTarget), ExportFormats.NbsVideo(entry.Data, options.VideoTarget));
                 return;
             }
         }
 
-        WriteFile(output, entry.GetExportData(options.Decoded));
-    }
-
-    private static void WriteFile(string path, byte[] bytes)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllBytes(path, bytes);
+        await batch.WriteEntryAsync(output, entry, options.Decoded, options.TexturesToPng, item, cancellationToken);
     }
 }

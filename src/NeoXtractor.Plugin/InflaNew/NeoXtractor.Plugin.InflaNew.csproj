@@ -4,4 +4,8 @@
     <RootNamespace>NeoXtractor.Plugin.InflaNew</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Data/*.bin" LogicalName="InflaNew.%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -23,12 +24,6 @@ namespace NeoXtractor.Gui.Viewers;
 /// </summary>
 public sealed class MeshRenderControl : Control
 {
-    private const float FovYDegrees = 45f;
-    private const float NearPlane = 0.1f;
-    private const float FarPlane = 500000f;
-    private const float MinDistance = 5f;
-    private const float MaxDistance = 400000f;
-    private const float MoveSpeed = 0.1f;
     private const float SprintMultiplier = 2f;
     private const int MaxRenderWidth = 1920;
     private const int TargetBands = 64;
@@ -52,8 +47,6 @@ public sealed class MeshRenderControl : Control
     // One normalised shading normal per triangle, computed once at load time so the
     // per-frame path only needs a dot product against the view matrix.
     private float[] _triNormals = [];
-    private Vector3 _center;
-    private float _size = 1f;
 
     // Per-frame scratch buffers.
     private float[] _screenX = [];
@@ -80,13 +73,9 @@ public sealed class MeshRenderControl : Control
     private int _bandCount;
     private int _bandHeight;
 
-    // Camera (matches Camera in camera.py).
-    private Vector3 _cameraPosition;
-    private float _yaw;
-    private float _pitch;
-    private float _dist = 5f;
-    private bool _perspective = true;
-    private float _movementFactor = 1f;
+    private readonly MeshCamera _camera = new();
+    private long _lastFrame;
+    private float Viewport => MathF.Max(1f, (float)Math.Min(Bounds.Width, Bounds.Height));
 
     // Hardware path. Null when the platform has no GL context to give us.
     private readonly MeshGlSurface? _glSurface;
@@ -222,7 +211,6 @@ public sealed class MeshRenderControl : Control
     {
         _mesh = mesh;
         BuildGeometry();
-        FocusView();
         InvalidateVisual();
     }
 
@@ -254,28 +242,8 @@ public sealed class MeshRenderControl : Control
     /// <summary>Restores the initial camera orientation and frames the whole mesh.</summary>
     public void ResetView()
     {
-        _yaw = 0;
-        _pitch = 0;
-        _perspective = true;
-        FocusView();
-    }
-
-    /// <summary>Port of MeshRenderWidget.focus_mesh().</summary>
-    private void FocusView()
-    {
-        if (_mesh is null)
-        {
-            _cameraPosition = Vector3.Zero;
-            _dist = 5f;
-            _movementFactor = 1f;
-            return;
-        }
-
-        _cameraPosition = _center;
-        var fov = FovYDegrees * MathF.PI / 180f;
-        var ideal = _size / MathF.Sin(fov * 0.5f);
-        _dist = Math.Clamp(ideal, MinDistance, MaxDistance);
-        _movementFactor = MathF.Max(_size, 0.001f);
+        _camera.Reset();
+        InvalidateVisual();
     }
 
     private void BuildGeometry()
@@ -312,14 +280,17 @@ public sealed class MeshRenderControl : Control
             if (z > maxZ) maxZ = z;
         }
 
-        _center = count > 0
+        var center = count > 0
             ? new Vector3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f)
             : Vector3.Zero;
-        _size = MathF.Max(maxX - minX, MathF.Max(maxY - minY, maxZ - minZ));
-        if (_size <= 0f)
+        var radiusSquared = 0f;
+        for (var i = 0; i < _positions.Length; i += 3)
         {
-            _size = 1f;
+            var vertex = new Vector3(_positions[i], _positions[i + 1], _positions[i + 2]);
+            radiusSquared = MathF.Max(radiusSquared, Vector3.DistanceSquared(vertex, center));
         }
+
+        _camera.Frame(center, MathF.Sqrt(radiusSquared));
 
         var normals = _mesh.Mesh.Normal;
         _hasVertexNormals = normals.Count == count && count > 0;
@@ -494,24 +465,28 @@ public sealed class MeshRenderControl : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        Focus();
-        if (e.ClickCount == 2 && _mesh is not null)
+        if (_mesh is null)
         {
-            ResetView();
             return;
         }
 
+        Focus();
         var point = e.GetCurrentPoint(this);
+        if (e.ClickCount == 2 && point.Properties.IsLeftButtonPressed)
+        {
+            ResetView();
+            e.Handled = true;
+            return;
+        }
+
         _lastPointer = point.Position;
-        // Port of CameraController: the left button orbits, the right button pans.
-        // The on-screen hint in the Qt version says otherwise, but its controller
-        // checks LeftButton first and routes it to orbit().
         _dragMode = point.Properties.IsLeftButtonPressed ? DragMode.Orbit
-            : point.Properties.IsRightButtonPressed ? DragMode.Pan
+            : point.Properties.IsRightButtonPressed || point.Properties.IsMiddleButtonPressed ? DragMode.Pan
             : DragMode.None;
         if (_dragMode != DragMode.None)
         {
             e.Pointer.Capture(this);
+            e.Handled = true;
         }
     }
 
@@ -530,52 +505,53 @@ public sealed class MeshRenderControl : Control
 
         if (_dragMode == DragMode.Orbit)
         {
-            _perspective = true;
-            _yaw += dx * 0.5f;
-            _pitch = Math.Clamp(_pitch + dy * 0.5f, -89f, 89f);
+            _camera.Orbit(dx, dy, Viewport);
         }
         else
         {
-            // Pointer deltas are in DIPs, so the conversion has to use the logical
-            // viewport height. _pixelHeight belongs to the software framebuffer: it is
-            // in physical pixels and stays zero on the GPU path, which used to turn a
-            // one-pixel drag into a whole-screen jump. Both axes share the same scale
-            // because the vertical FOV already accounts for the viewport aspect ratio.
-            var fov = FovYDegrees * MathF.PI / 180f;
-            var viewportHeight = MathF.Max(1f, (float)Bounds.Height);
-            var perPixel = 2f * _dist * MathF.Tan(fov * 0.5f) / viewportHeight;
-            var inverse = Matrix4x4.CreateRotationY(-_yaw * MathF.PI / 180f)
-                          * Matrix4x4.CreateRotationX(-_pitch * MathF.PI / 180f);
-            _cameraPosition += Vector3.Transform(Vector3.UnitX, inverse) * (dx * perPixel);
-            _cameraPosition += Vector3.Transform(Vector3.UnitY, inverse) * (-dy * perPixel);
+            _camera.Pan(dx, dy, Viewport);
         }
 
+        e.Handled = true;
         InvalidateVisual();
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (ReferenceEquals(e.Pointer.Captured, this))
+        {
+            _dragMode = DragMode.None;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+        }
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
         _dragMode = DragMode.None;
-        e.Pointer.Capture(null);
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
-        Dolly(MathF.Pow(1.1f, -(float)e.Delta.Y));
-        e.Handled = true;
-    }
+        if (_mesh is null || e.Delta.Y == 0)
+        {
+            return;
+        }
 
-    private void Dolly(float factor)
-    {
-        _dist = Math.Clamp(_dist * factor, MinDistance, MaxDistance);
+        var point = e.GetPosition(this);
+        var anchor = new Vector2((float)(point.X - Bounds.Width / 2), (float)(Bounds.Height / 2 - point.Y));
+        _camera.Zoom(MathF.Pow(1.12f, -(float)e.Delta.Y), anchor / Viewport);
         InvalidateVisual();
+        e.Handled = true;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        var opposite = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         var handled = true;
         switch (e.Key)
         {
@@ -591,16 +567,19 @@ public sealed class MeshRenderControl : Control
                 _heldKeys.Add(Key.LeftShift);
                 break;
             case Key.D1:
-                SetOrthogonal(yaw: 0f, pitch: 0f, opposite: e.KeyModifiers.HasFlag(KeyModifiers.Control));
+                _camera.SetOrthogonal(opposite ? MathF.PI : 0, 0);
+                InvalidateVisual();
                 break;
             case Key.D3:
-                SetOrthogonal(yaw: 90f, pitch: 0f, opposite: e.KeyModifiers.HasFlag(KeyModifiers.Control));
+                _camera.SetOrthogonal(opposite ? MathF.PI / 2 : -MathF.PI / 2, 0);
+                InvalidateVisual();
                 break;
             case Key.D7:
-                SetOrthogonal(yaw: 0f, pitch: -90f, opposite: e.KeyModifiers.HasFlag(KeyModifiers.Control));
+                _camera.SetOrthogonal(0, opposite ? -MathF.PI / 2 : MathF.PI / 2);
+                InvalidateVisual();
                 break;
             case Key.F:
-                FocusView();
+                _camera.Focus();
                 InvalidateVisual();
                 break;
             default:
@@ -634,14 +613,6 @@ public sealed class MeshRenderControl : Control
         StopFrameTimer();
     }
 
-    private void SetOrthogonal(float yaw, float pitch, bool opposite)
-    {
-        _perspective = false;
-        _yaw = opposite ? -yaw : yaw;
-        _pitch = opposite ? -pitch : pitch;
-        InvalidateVisual();
-    }
-
     private void StartFrameTimer()
     {
         if (_frameTimer is not null)
@@ -649,6 +620,7 @@ public sealed class MeshRenderControl : Control
             return;
         }
 
+        _lastFrame = Stopwatch.GetTimestamp();
         _frameTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, (_, _) =>
         {
             if (!AdvanceCamera())
@@ -667,7 +639,6 @@ public sealed class MeshRenderControl : Control
         _frameTimer = null;
     }
 
-    /// <summary>Port of CameraController._camera_update(); returns true when the camera moved.</summary>
     private bool AdvanceCamera()
     {
         var forward = (_heldKeys.Contains(Key.W) ? 1 : 0) - (_heldKeys.Contains(Key.S) ? 1 : 0);
@@ -677,12 +648,12 @@ public sealed class MeshRenderControl : Control
             return false;
         }
 
-        var sprinting = _heldKeys.Contains(Key.LeftShift);
-        var speed = MoveSpeed * _movementFactor * (sprinting ? SprintMultiplier : 1f);
-        var local = new Vector3(right * speed, 0f, -forward * speed);
-        var inverse = Matrix4x4.CreateRotationY(-_yaw * MathF.PI / 180f)
-                      * Matrix4x4.CreateRotationX(-_pitch * MathF.PI / 180f);
-        _cameraPosition += Vector3.Transform(local, inverse);
+        var now = Stopwatch.GetTimestamp();
+        var elapsed = Math.Min(0.05f, (float)Stopwatch.GetElapsedTime(_lastFrame, now).TotalSeconds);
+        _lastFrame = now;
+        var step = elapsed * (_heldKeys.Contains(Key.LeftShift) ? SprintMultiplier : 1f);
+        _camera.Zoom(MathF.Exp(-forward * step * 1.5f), Vector2.Zero);
+        _camera.Pan(-right * step * Viewport * 0.6f, 0, Viewport);
         return true;
     }
 
@@ -734,34 +705,9 @@ public sealed class MeshRenderControl : Control
             surface.SetGeometry(_positions, _normals, _triangles, _edges);
         }
 
-        var mvp = BuildMvp(width, height, out var rot);
+        var mvp = _camera.BuildMvp(width, height, out var rot);
         surface.UpdateFrame(mvp, rot, Wireframe, DrawNormals && _hasVertexNormals);
         surface.RequestNextFrameRendering();
-    }
-
-    private Matrix4x4 BuildMvp(int width, int height, out Matrix4x4 rot)
-    {
-        var aspect = (float)width / Math.Max(1, height);
-        rot = Matrix4x4.CreateRotationX(_pitch * MathF.PI / 180f)
-              * Matrix4x4.CreateRotationY(_yaw * MathF.PI / 180f);
-        var view = Matrix4x4.CreateTranslation(-_cameraPosition)
-                   * rot
-                   * Matrix4x4.CreateTranslation(0f, 0f, -_dist);
-
-        Matrix4x4 projection;
-        if (_perspective)
-        {
-            projection = Matrix4x4.CreatePerspectiveFieldOfView(FovYDegrees * MathF.PI / 180f, aspect, NearPlane, FarPlane);
-        }
-        else
-        {
-            var half = MathF.Tan(FovYDegrees * MathF.PI / 360f) * MathF.Abs(_dist);
-            projection = aspect >= 1f
-                ? Matrix4x4.CreateOrthographic(2f * half * aspect, 2f * half, NearPlane, FarPlane)
-                : Matrix4x4.CreateOrthographic(2f * half, 2f * half / aspect, NearPlane, FarPlane);
-        }
-
-        return view * projection;
     }
 
     private void DrawOverlayContent(DrawingContext context)
@@ -795,9 +741,9 @@ public sealed class MeshRenderControl : Control
             $"Vertices: {_mesh.Mesh.Vertexes}",
             $"Triangles: {_mesh.Mesh.Faces}",
             "",
-            "W/A/S/D  Move  (Shift: sprint)",
-            "Left drag  Orbit    Right drag  Pan",
-            "Wheel  Dolly    F  Focus",
+            "W/S  Zoom    A/D  Pan  (Shift: sprint)",
+            "Left drag  Orbit    Right/Middle drag  Pan",
+            "Wheel  Zoom at pointer    F  Focus",
             "1 / 3 / 7  Front / Right / Top",
         };
         var y = 8.0;
@@ -835,7 +781,7 @@ public sealed class MeshRenderControl : Control
 
         ClearTarget();
 
-        var mvp = BuildMvp(width, height, out var rot);
+        var mvp = _camera.BuildMvp(width, height, out var rot);
         TransformVertices(mvp);
 
         DrawGrid(mvp);
@@ -955,8 +901,7 @@ public sealed class MeshRenderControl : Control
             var invW = 1f / w;
             _screenX[i] = (clip.X * invW * 0.5f + 0.5f) * _pixelWidth;
             _screenY[i] = (0.5f - clip.Y * invW * 0.5f) * _pixelHeight;
-            // Interpolate 1/w in screen space; its reciprocal is the linear view depth.
-            _screenZ[i] = invW;
+            _screenZ[i] = _camera.Perspective ? invW : 1f - clip.Z;
         }
     }
 
@@ -993,10 +938,10 @@ public sealed class MeshRenderControl : Control
 
         var ax = (ca.X / ca.W * 0.5f + 0.5f) * _pixelWidth;
         var ay = (0.5f - ca.Y / ca.W * 0.5f) * _pixelHeight;
-        var az = 1f / ca.W;
+        var az = _camera.Perspective ? 1f / ca.W : 1f - ca.Z;
         var bx = (cb.X / cb.W * 0.5f + 0.5f) * _pixelWidth;
         var by = (0.5f - cb.Y / cb.W * 0.5f) * _pixelHeight;
-        var bz = 1f / cb.W;
+        var bz = _camera.Perspective ? 1f / cb.W : 1f - cb.Z;
         RasterizeLine(ax, ay, az, bx, by, bz, unchecked((int)(0xFF000000u | ((uint)shade << 16) | ((uint)shade << 8) | shade)));
     }
 

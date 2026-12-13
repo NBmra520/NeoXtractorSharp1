@@ -17,6 +17,7 @@ public sealed class AudioBankViewer : ViewerBase
     private ViewerTabWindow? _audioWindow;
     private bool _busy;
     private long _generation;
+    private CancellationTokenSource? _export;
 
     public AudioBankViewer()
     {
@@ -51,7 +52,7 @@ public sealed class AudioBankViewer : ViewerBase
     public override void SetFile(ArchiveEntry entry)
     {
         UnloadFile();
-        ApplyBank(AudioBank.Open(entry.Data));
+        ApplyBank(AudioBank.Open(entry.Data, GameId, entry.Filename));
     }
 
     public override async Task SetFileAsync(ArchiveEntry entry)
@@ -59,9 +60,11 @@ public sealed class AudioBankViewer : ViewerBase
         UnloadFile();
         var generation = _generation;
         var data = entry.Data;
+        var gameId = GameId;
+        var filename = entry.Filename;
         try
         {
-            var bank = await Task.Run(() => AudioBank.Open(data));
+            var bank = await Task.Run(() => AudioBank.Open(data, gameId, filename));
             if (generation == _generation)
             {
                 ApplyBank(bank);
@@ -87,6 +90,7 @@ public sealed class AudioBankViewer : ViewerBase
     public override void UnloadFile()
     {
         _generation++;
+        _export?.Cancel();
         _bank = null;
         _busy = false;
         _files.ItemsSource = null;
@@ -173,31 +177,26 @@ public sealed class AudioBankViewer : ViewerBase
         }
 
         var folder = folders[0].Path.LocalPath;
-        var exported = 0;
-        var errors = new List<string>();
-        for (var index = 0; index < bank.Tracks.Count && generation == _generation; index++)
+        var jobs = (Application.Current as App)?.SettingsManager.Get("export.jobs", 0) ?? 0;
+        var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var cancellation = new CancellationTokenSource();
+        _export = cancellation;
+        try
         {
-            var track = bank.Tracks[index];
-            try
+            await Task.Run(() => new BatchExport(jobs).ExportTracksAsync(bank, folder, null, errors.Enqueue, cancellation.Token));
+        }
+        finally
+        {
+            if (_export == cancellation)
             {
-                var clip = await Task.Run(() => bank.ReadTrack(index));
-                if (generation != _generation)
-                {
-                    return;
-                }
-                await File.WriteAllBytesAsync(Path.Combine(folder, $"{track.FileStem}.{clip.Extension}"), clip.Data);
-                exported++;
-            }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
-            {
-                errors.Add($"{track.Name}: {exception.Message}");
+                _export = null;
             }
         }
-
+        var exported = bank.Tracks.Count - errors.Count;
         if (generation == _generation)
         {
             var summary = $"Exported {exported}/{bank.Tracks.Count} tracks.";
-            _message.Text = errors.Count == 0 ? summary : $"{summary} {errors[0]}";
+            _message.Text = errors.Count == 0 ? summary : $"{summary} {errors.First()}";
         }
     });
 

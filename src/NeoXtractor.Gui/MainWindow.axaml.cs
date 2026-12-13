@@ -193,7 +193,7 @@ public partial class MainWindow : Window
         if (ActiveConfigComboBox.SelectedIndex >= 0)
         {
             _config = _configManager.Configs[ActiveConfigComboBox.SelectedIndex];
-            UpdateId5MenuState();
+            UpdateConfigControls();
         }
     }
 
@@ -201,8 +201,12 @@ public partial class MainWindow : Window
     /// Shows the path-mapping entry only when the active config's game plugin
     /// actually provides that dialog; the GUI has no built-in mapping UI.
     /// </summary>
-    private void UpdateId5MenuState()
+    private void UpdateConfigControls()
     {
+        var folder = OpensFolder;
+        OpenArchiveLabel.Text = folder ? "Open Folder" : "Open";
+        ToolTip.SetTip(OpenArchiveButton, folder ? "Open a resource folder (Ctrl+O)" : "Open an archive or media file (Ctrl+O)");
+
         if (ToolsMenu.Items.Count == 0 || ToolsMenu.Items[^1] is not MenuItem id5)
         {
             return;
@@ -253,8 +257,11 @@ public partial class MainWindow : Window
         }
 
         _config = _configManager.Configs[ActiveConfigComboBox.SelectedIndex];
-        UpdateId5MenuState();
+        UpdateConfigControls();
     }
+
+    private bool OpensFolder => _config?.GameId is { Length: > 0 } id &&
+        GamePlugins.Get(id) is IFolderArchiveProvider;
 
     private async void OnOpenFileClick(object? sender, RoutedEventArgs e)
     {
@@ -271,6 +278,22 @@ public partial class MainWindow : Window
         }
         if (TopLevel.GetTopLevel(this) is not { } top)
         {
+            return;
+        }
+
+        if (OpensFolder)
+        {
+            var folders = await top.StorageProvider.OpenFolderPickerAsync(
+                new FolderPickerOpenOptions { Title = "Open Resource Folder", AllowMultiple = false });
+            if (folders.Count == 1 && !IsArchiveBusy && OpensFolder && !_closingRequested &&
+                folders[0].TryGetLocalPath() is { } folder)
+            {
+                await (_archiveOperation = LoadArchiveAsync(Path.TrimEndingDirectorySeparator(folder)));
+                if (!_closingRequested)
+                {
+                    RefreshVisibleRows();
+                }
+            }
             return;
         }
 
@@ -958,7 +981,7 @@ public partial class MainWindow : Window
     }
 
     private Task OpenEntryWithAsync(ArchiveEntry entry, Type viewerType, bool activate = true) =>
-        _viewerWindows.OpenAsync(entry, viewerType, ViewerTitle(viewerType), CurrentArchive, _session?.GameId, activate);
+        _viewerWindows.OpenAsync(entry, viewerType, ViewerTitle(viewerType), CurrentArchive, _session?.GameId ?? _config?.GameId, activate);
 
     private string ViewerTitle(Type viewerType) =>
         Preview.Viewers.FirstOrDefault(viewer => viewer.GetType() == viewerType)?.ViewerName
@@ -1004,7 +1027,10 @@ public partial class MainWindow : Window
         var title = transcodeAudio
             ? "Converting audio…"
             : decoded ? "Extracting files…" : "Extracting raw files…";
-        return ExportWithPickerAsync(rows, new ArchiveExportOptions(decoded, audioTarget, videoTarget), title);
+        return ExportWithPickerAsync(rows, new ArchiveExportOptions(decoded, audioTarget, videoTarget)
+        {
+            TexturesToPng = _settings.Get("export.textures_to_png", false),
+        }, title);
     }
 
     private static bool IsAudioRow(EntryRow row)
@@ -1043,6 +1069,16 @@ public partial class MainWindow : Window
         var items = rows.Where(_entries.Contains)
             .Select(row => new ArchiveExportItem(row.Row, row.Handle, row.DisplayName, row.Entry)).ToArray();
         var root = folders[0].Path.LocalPath;
+        if (Directory.Exists(session.Reader.FilePath))
+        {
+            options = options with { SourceFolder = session.Reader.FilePath };
+        }
+        if (options.SourceFolder is { } source && Path.GetRelativePath(source, root) == ".")
+        {
+            await WindowDialogs.ShowMessageAsync(this, "Export", "Choose a different folder to avoid overwriting the original resources.", okOnly: true);
+            return;
+        }
+
         await (_archiveOperation = RunExportAsync(session, items, root, options, title));
         if (!_closingRequested)
         {
@@ -1059,8 +1095,10 @@ public partial class MainWindow : Window
         IReadOnlyList<string> failures;
         try
         {
-            failures = await session.RunAsync((_, token) =>
-                ArchiveExport.Run(items, root, options, progress, token), cancellation.Token);
+            var jobs = _settings.Get("export.jobs", 0);
+            failures = await session.RunOperationAsync((reader, token) =>
+                ArchiveExport.RunAsync(items, root, options with { GameId = session.GameId },
+                    reader.CanDecodeConcurrently, jobs, progress, token), cancellation.Token);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {

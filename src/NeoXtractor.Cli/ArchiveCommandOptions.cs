@@ -7,6 +7,16 @@ namespace NeoXtractor.Cli;
 
 internal static class ArchiveCommandOptions
 {
+    public static int Jobs(Dictionary<string, string> options)
+    {
+        if (!int.TryParse(options.GetValueOrDefault("jobs", "0"), out var jobs) ||
+            jobs is < 0 or > Core.Archives.BatchExport.MaxJobs)
+        {
+            throw new ArgumentException("--jobs requires an integer from 0 to 32.");
+        }
+        return jobs;
+    }
+
     public static NpkReadOptions BuildReadOptions(Dictionary<string, string> options)
     {
         var readOptions = new NpkReadOptions();

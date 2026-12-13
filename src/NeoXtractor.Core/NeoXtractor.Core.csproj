@@ -10,7 +10,6 @@
     <!-- BuildInfo reads the PE timestamp; deterministic builds replace it with a
          content hash, which surfaced as a bogus 2080 build date in About. -->
     <Deterministic>false</Deterministic>
-    <Version>0.1.0</Version>
     <Description>NeoXtractor kernel: NPK/EXPK/WPK archive parsing and resource decoding for the NeoX engine.</Description>
   </PropertyGroup>
 

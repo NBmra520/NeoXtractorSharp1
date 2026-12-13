@@ -4,12 +4,10 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Avalonia.Media.Transformation;
 using Avalonia.Platform;
+using Avalonia.Platform.Storage;
 using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Images;
-using NeoXtractor.Core.Npk;
-using NeoXtractor.Gui.Theme;
 
 namespace NeoXtractor.Gui.Viewers;
 
@@ -37,14 +35,9 @@ public sealed class TextureViewer : ViewerBase
     private readonly CheckBox _channelG = new() { Content = "G", IsChecked = true };
     private readonly CheckBox _channelB = new() { Content = "B", IsChecked = true };
     private readonly CheckBox _channelA = new() { Content = "A", IsChecked = true };
-    // Formats handled by the kernel decoder. Everything else the viewer accepts
-    // (png/jpg/...) is a standard image and goes through Avalonia's decoder,
-    // mirroring Qt's QImage.fromData branch in texture_viewer.py.
-    private static readonly HashSet<string> KernelExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "dds", "psd", "pvr", "ktx", "ktx_low", "astc", "cbk",
-    };
-
+    private readonly Button _exportPng = new() { Content = "Export PNG...", IsEnabled = false };
+    private byte[]? _previewPng;
+    private string _pngName = "image.png";
     private ImageData? _texture;
     private Bitmap? _bitmap;
     private int _loadGeneration;
@@ -55,6 +48,8 @@ public sealed class TextureViewer : ViewerBase
         _size.IsVisible = false;
         _renderedSize.IsVisible = false;
 
+        _exportPng.Click += async (_, _) => await ExportPngAsync();
+        ToolTip.SetTip(_exportPng, "Save at full resolution with the current channels and vertical flip.");
         _flip.IsCheckedChanged += (_, _) => ApplyModifiers();
         foreach (var channel in new[] { _channelR, _channelG, _channelB, _channelA })
         {
@@ -87,11 +82,23 @@ public sealed class TextureViewer : ViewerBase
         layout.Children.Add(viewport);
         Grid.SetRow(sizes, 1);
         layout.Children.Add(sizes);
-        Grid.SetRow(_flip, 2);
-        layout.Children.Add(_flip);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        actions.Children.Add(_flip);
+        actions.Children.Add(_exportPng);
+        Grid.SetRow(actions, 2);
+        layout.Children.Add(actions);
         Grid.SetRow(channels, 3);
         layout.Children.Add(channels);
         Content = layout;
+    }
+
+    internal Button DetachPngButton()
+    {
+        if (_exportPng.Parent is Panel panel)
+        {
+            panel.Children.Remove(_exportPng);
+        }
+        return _exportPng;
     }
 
     public override string ViewerName => "Texture Viewer";
@@ -104,8 +111,7 @@ public sealed class TextureViewer : ViewerBase
 
     public override void SetFile(ArchiveEntry entry)
     {
-        _loadGeneration++;
-        var extension = ValidateExtension(entry);
+        var extension = BeginLoad(entry);
         _message.Text = "Loading image...";
         _message.IsVisible = true;
         try
@@ -124,8 +130,8 @@ public sealed class TextureViewer : ViewerBase
 
     public override async Task SetFileAsync(ArchiveEntry entry)
     {
-        var generation = ++_loadGeneration;
-        var extension = ValidateExtension(entry);
+        var extension = BeginLoad(entry);
+        var generation = _loadGeneration;
         _message.Text = "Loading image...";
         _message.IsVisible = true;
         ImageData texture;
@@ -151,8 +157,10 @@ public sealed class TextureViewer : ViewerBase
         await ApplyModifiersAsync();
     }
 
-    private string ValidateExtension(ArchiveEntry entry)
+    private string BeginLoad(ArchiveEntry entry)
     {
+        UnloadFile();
+        _pngName = Path.ChangeExtension(entry.Basename, ".png");
         var extension = entry.Extension.ToLowerInvariant();
         if (!AcceptedExtensions.Contains(extension))
         {
@@ -181,6 +189,8 @@ public sealed class TextureViewer : ViewerBase
     {
         _loadGeneration++;
         _texture = null;
+        _previewPng = null;
+        _exportPng.IsEnabled = false;
         _bitmap?.Dispose();
         _bitmap = null;
         _image.Source = null;
@@ -191,10 +201,53 @@ public sealed class TextureViewer : ViewerBase
         _renderedSize.IsVisible = false;
     }
 
+    private async Task ExportPngAsync()
+    {
+        if (_previewPng is not { } png || TopLevel.GetTopLevel(this) is not { } top)
+        {
+            return;
+        }
+
+        var generation = _loadGeneration;
+        _exportPng.IsEnabled = false;
+        try
+        {
+            var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Export PNG",
+                SuggestedFileName = _pngName,
+                DefaultExtension = "png",
+                FileTypeChoices = [new FilePickerFileType("PNG image") { Patterns = ["*.png"] }],
+            });
+            if (file is null || generation != _loadGeneration)
+            {
+                return;
+            }
+
+            await using var stream = await file.OpenWriteAsync();
+            stream.SetLength(0);
+            await stream.WriteAsync(png);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            if (generation == _loadGeneration)
+            {
+                _renderedSize.Text = $"PNG export failed: {error.Message}";
+                _renderedSize.IsVisible = true;
+            }
+        }
+        finally
+        {
+            if (generation == _loadGeneration)
+            {
+                _exportPng.IsEnabled = true;
+            }
+        }
+    }
+
     private static ImageData ConvertEntry(byte[] data, string extension)
     {
-        var kernel = KernelExtensions.Contains(extension) ||
-                     (data.Length >= 8 && data.AsSpan(0, 8).SequenceEqual("CompBlks"u8));
+        var kernel = TextureConverter.Supports(data, extension);
         return kernel ? TextureConverter.Convert(data, extension) : DecodeStandardImage(data);
     }
 
@@ -262,24 +315,30 @@ public sealed class TextureViewer : ViewerBase
         }
     }
 
-    private (bool ShowAlpha, double R, double G, double B) CaptureModifiers() =>
+    private (bool ShowAlpha, double R, double G, double B, bool Flip) CaptureModifiers() =>
         (_channelA.IsChecked == true,
          _channelR.IsChecked == true ? 1.0 : 0.0,
          _channelG.IsChecked == true ? 1.0 : 0.0,
-         _channelB.IsChecked == true ? 1.0 : 0.0);
+         _channelB.IsChecked == true ? 1.0 : 0.0,
+         _flip.IsChecked == true);
 
     /// <summary>
     /// Channel filtering and PNG encoding for the current texture. The check
     /// states arrive as plain values so this stays safe to run on a worker.
     /// </summary>
     private static byte[] RenderModifiers(
-        ImageData texture, (bool ShowAlpha, double R, double G, double B) modifiers)
+        ImageData texture, (bool ShowAlpha, double R, double G, double B, bool Flip) modifiers)
     {
         // Same semantics as core image modifiers: unchecking a colour channel
         // zeroes it, while unchecking alpha forces full opacity (the alpha
         // channel is ignored rather than made transparent).
         var rgba = new byte[texture.Rgba.Length];
-        Array.Copy(texture.Rgba, rgba, rgba.Length);
+        var stride = texture.Width * 4;
+        for (var y = 0; y < texture.Height; y++)
+        {
+            var sourceRow = modifiers.Flip ? texture.Height - 1 - y : y;
+            Buffer.BlockCopy(texture.Rgba, sourceRow * stride, rgba, y * stride, stride);
+        }
         for (var i = 0; i + 3 < rgba.Length; i += 4)
         {
             rgba[i] = (byte)(rgba[i] * modifiers.R);
@@ -297,8 +356,7 @@ public sealed class TextureViewer : ViewerBase
         _bitmap?.Dispose();
         _bitmap = new Bitmap(stream);
         _image.Source = _bitmap;
-        _image.RenderTransform = _flip.IsChecked == true
-            ? TransformOperations.Parse("scale(1, -1)")
-            : TransformOperations.Identity;
+        _previewPng = png;
+        _exportPng.IsEnabled = true;
     }
 }

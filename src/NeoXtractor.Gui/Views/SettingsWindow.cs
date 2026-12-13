@@ -18,6 +18,8 @@ public sealed class SettingsWindow : Window
     private readonly ComboBox _themeCombo = new() { Width = 240 };
     private readonly ComboBox _backendCombo = new();
     private readonly ComboBox _msaaCombo = new();
+    private readonly CheckBox _texturesToPng = new() { Content = "Convert textures to PNG" };
+    private readonly ComboBox _jobs = new();
     private readonly ComboBox _audioCombo = new();
     private readonly ComboBox _nbsCombo = new();
     private readonly ComboBox _meshFormatCombo = new();
@@ -58,7 +60,7 @@ public sealed class SettingsWindow : Window
             Header = "Export",
             Content = new ScrollViewer
             {
-                Content = GroupPanel(BuildMeshGroup(), BuildAudioGroup(), BuildVideoGroup()),
+                Content = GroupPanel(BuildExportGroup(), BuildImageGroup(), BuildMeshGroup(), BuildAudioGroup(), BuildVideoGroup()),
             },
         });
 
@@ -236,6 +238,29 @@ public sealed class SettingsWindow : Window
         return Group("Graphics Settings", grid);
     }
 
+    private Control BuildExportGroup()
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        row.Children.Add(Label("Export workers:"));
+        _jobs.Items.Add(new OptionItem("Auto (up to 8)", 0));
+        for (var i = 1; i <= NeoXtractor.Core.Archives.BatchExport.MaxJobs; i++)
+        {
+            _jobs.Items.Add(new OptionItem(i == 1 ? "1 (serial)" : i.ToString(), i));
+        }
+        row.Children.Add(_jobs);
+        return Group("Batch export", row);
+    }
+
+    private Control BuildImageGroup()
+    {
+        var panel = new StackPanel { Spacing = 6 };
+        panel.Children.Add(_texturesToPng);
+        panel.Children.Add(HintText(
+            "Convert DDS, PSD, PVR, KTX, KTX_LOW, ASTC and CompBlks textures to PNG. "
+            + "Leave unchecked to keep original formats. Raw exports are always unchanged."));
+        return Group("Image Settings", panel);
+    }
+
     private Control BuildAudioGroup()
     {
         var panel = new StackPanel { Spacing = 6 };
@@ -368,6 +393,8 @@ public sealed class SettingsWindow : Window
 
         SelectByValue(_meshFormatCombo, _settings.GetString("export.mesh_format", "original"));
 
+        _texturesToPng.IsChecked = _settings.Get("export.textures_to_png", false);
+        SelectByValue(_jobs, _settings.Get("export.jobs", 0));
         SelectByValue(_audioCombo, _settings.GetString("audio.wwise_export", "origin"));
         UpdateAudioWarning();
 
@@ -389,6 +416,8 @@ public sealed class SettingsWindow : Window
             (_msaaCombo.SelectedItem as OptionItem)?.Value is int msaa ? msaa : 4);
         _settings.Set("export.mesh_format",
             (_meshFormatCombo.SelectedItem as OptionItem)?.Value as string ?? "original");
+        _settings.Set("export.textures_to_png", _texturesToPng.IsChecked == true);
+        _settings.Set("export.jobs", (_jobs.SelectedItem as OptionItem)?.Value is int jobs ? jobs : 0);
         _settings.Set("audio.wwise_export",
             (_audioCombo.SelectedItem as OptionItem)?.Value as string ?? "origin");
         _settings.Set("audio.wwise_dedupe_media", _dedupeCheck.IsChecked == true);

@@ -35,6 +35,6 @@ public static class NpkUtil
             return entry is null ? baseName : $"{baseName}.{entry.Extension}";
         }
 
-        return entry?.Filename ?? index.Filename;
+        return NeoXtractor.Core.Audio.AudioBank.ResolveWemPath(entry?.Filename ?? index.Filename, config?.GameId);
     }
 }
