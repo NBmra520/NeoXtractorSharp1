@@ -43,6 +43,10 @@
           Link="licenses\LICENSE.ww2ogg.md"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\licenses\LICENSE.vgmstream.txt"
+          Link="licenses\LICENSE.vgmstream.txt"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- Publish output needs its own copy: $(OutDir) points at bin/.../ at that

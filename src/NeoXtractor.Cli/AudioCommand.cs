@@ -44,7 +44,7 @@ internal static class AudioCommand
             target = Wem.Probe(data).Codec switch
             {
                 "opus" => "opus",
-                "pcm" => "wav",
+                "pcm" or "ptadpcm" => "wav",
                 _ => "ogg",
             };
         }

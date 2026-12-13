@@ -76,6 +76,10 @@
           Link="licenses\LICENSE.ww2ogg.md"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\licenses\LICENSE.vgmstream.txt"
+          Link="licenses\LICENSE.vgmstream.txt"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
     <!-- Project license (AGPL-3.0), kept in the licenses folder with the third-party one. -->
     <None Include="..\..\LICENSE"
           Link="licenses\LICENSE"

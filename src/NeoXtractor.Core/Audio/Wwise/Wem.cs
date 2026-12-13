@@ -240,7 +240,7 @@ public static class Wem
         }
     }
 
-    /// <summary>PCM WEM -> 16-bit PCM WAV bytes (to_wav).</summary>
+    /// <summary>PCM or Platinum ADPCM WEM -> 16-bit PCM WAV bytes (to_wav).</summary>
     public static byte[] ToWav(byte[] data)
     {
         if (data.AsSpan().StartsWith("BKHD"u8))
