@@ -101,10 +101,13 @@ neoxtractor-cli selftest --vectors vectors.json
 | `hpma` | Harry Potter: Magic Awakened | `Hpma` |
 | `lifeafter` | LifeAfter（明日之后） | `LifeAfter` |
 | `infla_new` | Infinite Lagrange - New（无尽的拉格朗日） | `InflaNew` |
+| `infla_res` | Infinite Lagrange 散文件热更目录 | `InflaNew` |
 | `omy_omrc` | Onmyoji（阴阳师） | `OmyOmrc` |
 | `smc` | Super Mecha Champions（机动都市阿尔法） | `Smc` |
 | `wj` | Westward Journey（梦幻西游） | `Wj` |
 | `generic` | 通用回退 | `Generic` |
+
+`--game infla_res` 会在散文件还不是已识别明文时用 G86 散文件密码解密，并把 `.nxz` 脚本解包为 `.pyc`。JSON、日志、MP4 以及其他已识别的明文文件保持原样。`image` 命令也可以直接读取这种加密 PNG。
 
 ## 开发
 

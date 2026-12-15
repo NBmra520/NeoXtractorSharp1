@@ -2,15 +2,21 @@ using NeoXtractor.Core;
 using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Formats;
 using NeoXtractor.Core.Infrastructure;
+using NeoXtractor.Core.Plugins;
 
 namespace NeoXtractor.Plugin.InflaNew;
 
-public sealed class InflaResPlugin : InflaPlugin, IFolderArchiveProvider
+public sealed class InflaResPlugin : InflaPlugin, IFolderArchiveProvider, ILooseFileDecoder
 {
     public override string GameId => "infla_res";
     public override string DisplayName => "Infinite Lagrange - Res";
     public override GameConfig CreateConfig() => new() { Name = DisplayName };
+    public override IGameSelfTest SelfTest { get; } = new InflaResSelfTest();
     public IArchiveReader OpenFolder(string path) => new InflaResArchive(path);
+
+    /// <inheritdoc />
+    public byte[]? DecodeLoose(ReadOnlySpan<byte> source) =>
+        G86LooseFile.NeedsDecode(source) ? G86LooseCipher.Decode(source) : null;
 }
 
 internal sealed class InflaResArchive : IArchiveReader
@@ -57,8 +63,8 @@ internal sealed class InflaResArchive : IArchiveReader
         }
 
         var source = SharedFile.ReadAllBytes(_files[index].FullName);
-        var encrypted = NeedsDecode(source);
-        var data = encrypted ? G86LooseCipher.Decode(source) : source;
+        var result = G86LooseFile.Apply(source);
+        var data = result.Data;
         var extension = Path.GetExtension(info.Filename).TrimStart('.');
         var entry = new ArchiveEntry
         {
@@ -67,62 +73,31 @@ internal sealed class InflaResArchive : IArchiveReader
             FileLength = (uint)source.Length,
             FileOriginalLength = (uint)data.Length,
             Data = data,
-            SourceData = encrypted ? source : null,
+            SourceData = result.Changed ? source : null,
             SourceExtension = extension,
-            HasDecodedView = encrypted,
+            HasDecodedView = result.Changed,
             IsLooseFile = true,
             State = ArchiveEntryState.PrimaryLoad,
             DataFlags = Detection.IsBinary(data) ? ArchiveEntryDataFlags.None : ArchiveEntryDataFlags.Text
         };
-        if (extension.Length == 0)
+        if (result.Unpacked)
+        {
+            entry.DataFlags |= ArchiveEntryDataFlags.Nxs3Packed;
+        }
+        if (result.Unpacked || extension.Length == 0)
         {
             entry.Extension = Detection.GetExt(data, entry.DataFlags);
         }
         entry.Category = Detection.GetFileCategory(entry.Extension.ToLowerInvariant());
-        if (encrypted)
+        if (result.Cipher)
         {
             entry.UnwrapLayers.Add("G86");
         }
+        if (result.Unpacked)
+        {
+            entry.UnwrapLayers.Add("NXS3");
+        }
         return entry;
-    }
-
-    private static bool NeedsDecode(ReadOnlySpan<byte> source)
-    {
-        // A partial word uses a different tail transform. Probe whole words only.
-        var sample = source[..Math.Min(256, source.Length)];
-        return sample.Length >= 4 && !Recognized(sample) && Recognized(G86LooseCipher.Decode(sample));
-    }
-
-    private static bool Recognized(ReadOnlySpan<byte> bytes)
-    {
-        if (bytes.StartsWith<byte>([0x89, 0x50, 0x4E, 0x47]) ||
-            bytes.StartsWith<byte>([0x34, 0x80, 0xC8, 0xBB]) || bytes.StartsWith("NXBI"u8) ||
-            bytes.StartsWith("DDS "u8) || bytes.StartsWith("OggS"u8) || bytes.StartsWith("RIFF"u8) ||
-            bytes.StartsWith("BKHD"u8) || bytes.StartsWith("NEOXMESH"u8) ||
-            bytes.StartsWith<byte>([0xAB, 0x4B, 0x54, 0x58]) || bytes.StartsWith<byte>([0xFF, 0xD8, 0xFF]) ||
-            (bytes.Length >= 8 && bytes[4..8].SequenceEqual("ftyp"u8)))
-        {
-            return true;
-        }
-
-        var text = bytes.TrimStart(" \t\r\n"u8);
-        if (text.StartsWith<byte>([0xEF, 0xBB, 0xBF]))
-        {
-            text = text[3..].TrimStart(" \t\r\n"u8);
-        }
-        if (text.IsEmpty || text[0] is not ((byte)'<' or (byte)'{' or (byte)'['))
-        {
-            return false;
-        }
-
-        foreach (var b in text)
-        {
-            if (b < 32 && b is not (9 or 10 or 13))
-            {
-                return false;
-            }
-        }
-        return true;
     }
 
     public bool IsEntryLoaded(int index) => _cache[index] is not null;

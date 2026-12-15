@@ -20,16 +20,6 @@ internal static class SelfTestCommand
     /// </summary>
     public static int Run(Dictionary<string, string> options)
     {
-        var vectorsPath = options.GetValueOrDefault("vectors")
-                          ?? FindVectorsFile();
-        if (vectorsPath is null || !File.Exists(vectorsPath))
-        {
-            Console.Error.WriteLine("vectors.json not found; pass --vectors <path>");
-            return 2;
-        }
-
-        using var doc = JsonDocument.Parse(File.ReadAllText(vectorsPath));
-        var root = doc.RootElement;
         var passed = 0;
         var failed = 0;
         var textureFailures = new List<(string Name, string Expected, string Actual)>();
@@ -85,6 +75,35 @@ internal static class SelfTestCommand
             }
         }
 
+        var vectorsPath = options.GetValueOrDefault("vectors")
+                          ?? FindVectorsFile();
+        if (vectorsPath is null || !File.Exists(vectorsPath))
+        {
+            // Plugin checks that carry their own inputs still run, so a missing
+            // reference file does not hide a loose-cipher regression.
+            using var empty = JsonDocument.Parse("{}");
+            foreach (var plugin in GamePlugins.Installed)
+            {
+                plugin.SelfTest?.RunSharedVectors(empty.RootElement, Check);
+            }
+
+            if (failed > 0)
+            {
+                Console.WriteLine($"selftest: {passed} passed, {failed} failed");
+                return 1;
+            }
+
+            if (passed > 0)
+            {
+                Console.WriteLine($"selftest built-in: {passed} passed, {failed} failed");
+            }
+
+            Console.Error.WriteLine("vectors.json not found; pass --vectors <path>");
+            return 2;
+        }
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(vectorsPath));
+        var root = doc.RootElement;
         var directory = Path.GetDirectoryName(Path.GetFullPath(vectorsPath))!;
         RunArchiveVectors(root, Check);
         RunWpkVectors(root, Check);

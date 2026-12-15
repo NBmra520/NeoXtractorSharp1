@@ -101,10 +101,13 @@ Common options:
 | `hpma` | Harry Potter: Magic Awakened | `Hpma` |
 | `lifeafter` | LifeAfter | `LifeAfter` |
 | `infla_new` | Infinite Lagrange - New | `InflaNew` |
+| `infla_res` | Infinite Lagrange loose hotfix folder | `InflaNew` |
 | `omy_omrc` | Onmyoji | `OmyOmrc` |
 | `smc` | Super Mecha Champions | `Smc` |
 | `wj` | Westward Journey | `Wj` |
 | `generic` | Generic fallback | `Generic` |
+
+`--game infla_res` decrypts a loose hotfix file when it is not already a recognized plain format, and unpacks `.nxz` scripts to `.pyc`. JSON, logs, MP4, and other recognized plain files stay unchanged. `image` also accepts a loose-encrypted PNG.
 
 ## Development
 

@@ -101,10 +101,13 @@ neoxtractor-cli selftest --vectors vectors.json
 | `hpma` | Harry Potter: Magic Awakened | `Hpma` |
 | `lifeafter` | LifeAfter（明日之后） | `LifeAfter` |
 | `infla_new` | Infinite Lagrange - New（果てなきラグランジュ） | `InflaNew` |
+| `infla_res` | Infinite Lagrange のホットフィックス散ファイル | `InflaNew` |
 | `omy_omrc` | Onmyoji（陰陽師） | `OmyOmrc` |
 | `smc` | Super Mecha Champions（機動都市アルファ） | `Smc` |
 | `wj` | Westward Journey（西遊記） | `Wj` |
 | `generic` | 汎用フォールバック | `Generic` |
+
+`--game infla_res` は、散ファイルが既知の平文でなければ G86 の散ファイル暗号を復号し、`.nxz` スクリプトを `.pyc` に展開します。JSON、ログ、MP4 など、平文と分かるファイルはそのまま残します。`image` コマンドは同じ暗号の PNG も直接読めます。
 
 ## 開発
 
