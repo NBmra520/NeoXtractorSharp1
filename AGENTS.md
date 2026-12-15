@@ -209,7 +209,10 @@ smallest useful extraction within the current solution.
   once, then the generic parser if needed. With no game-specific parser,
   it uses only the generic parser.
 - Use `INpkExtension` for game-specific NPK indexes, path lookup, and wrappers.
-  Core owns bounds checks and the shared wrapper loop.
+  Core owns bounds checks and the shared wrapper loop in `PayloadPipeline`.
+  After NONE, try WPK containers before common compression layers.
+  NPK game wrappers run after those layers. Restart after each successful
+  step and stop before format detection on an encrypted game layer.
 - NXPK name sidecars must match the archive's stored index byte for byte.
   Accept only the fixed data layout and fill gaps in the inline name table.
   EggyParty XN key derivation needs the original module path with matching
@@ -260,6 +263,11 @@ smallest useful extraction within the current solution.
   lookup rely on it. Use `Initialize` for game-specific mapping
   registration. `PathMapping.Resolve` uses the matching game
   ID or the first registered mapping as fallback. Check both paths.
+- Register shared services with `RegisterCapability<T>` during construction
+  or `Initialize`. Discovery publishes successfully initialized plugins
+  with registration closed. `GetCapability<T>` checks the registered contract
+  first, then the plugin's own interfaces. Existing virtual properties remain
+  available for plugins that override them.
 - For a content-specific transformation, use the `FormatProcessor`
   pipeline and keep format parsing in its owning domain. External
   processors are discovered separately, including
@@ -435,8 +443,10 @@ following as important architectural constraints:
   before releasing scan payloads. Inspect deferred candidates for these
   filters in the archive session on a background thread.
 - The desktop's `ArchiveSession` owns the reader and runs background
-  reload and export work serially. Publish a preview's decoded payload
-  on the UI thread after verifying that its archive and row still exist.
+  reload and export work serially. `ArchivePreviewController` cancels
+  superseded selection loads independently of explicit viewer loads.
+  Publish a preview's decoded payload on the UI thread after verifying
+  that its request, archive and row are still current.
   Detach the archive and close its viewers before requesting disposal.
   The session stops queued work and waits for an active operation before
   closing the reader. Keep initial scans and mapping updates exclusive
@@ -444,10 +454,12 @@ following as important architectural constraints:
 - When enabled for a Wwise archive, mapping and bank expansion occur
   after the scan. Rebuild the row model when that step adds synthetic
   entries. Keep viewer and export naming consistent with restored paths.
-- `ArchiveExport` owns desktop export, including name handling,
-  conversion, and writing. GUI and CLI exports iterate entries serially
-  and do not publish temporary payloads to the archive cache. The GUI
-  runs the batch off the dispatcher. CLI `list` reads index metadata.
+- Core `ArchiveExport` schedules GUI and CLI extraction through
+  `BatchExport`. `ArchiveEntryWriter` handles names, conversions and writes.
+  The reader determines parallelism and source protection. Preserve
+  serial reads for stateful formats and avoid publishing temporary
+  payloads to the archive cache. The desktop `ArchiveExportController`
+  queues work through `ArchiveSession` off the dispatcher. CLI `list` reads index metadata.
   Measure scan, export, and metadata listing separately.
 - Keep `GetExportData` and `GetExportFilename` paired with
   the same decoded flag. For a processed entry such as BXML, raw export

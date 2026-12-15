@@ -51,17 +51,20 @@ public partial class MainWindow : Window
     private IWwiseMapping? _wwiseIndex;
     private bool _loading;
     private CancellationTokenSource? _loadCancellation;
-    private CancellationTokenSource? _exportCancellation;
+    private readonly ArchiveExportController _export = new();
     private bool _listLocked;
     private bool _suppressConfigChange;
     private readonly ArchiveExportProgress _exportProgress;
     private EntryRow? _currentRow;
-    private CancellationTokenSource? _previewLoadCancellation;
+    private readonly ArchivePreviewController _previewLoader;
     private HashSet<ArchiveEntry> _bipedHeadEntries = new(ReferenceEqualityComparer.Instance);
 
     public MainWindow()
     {
         InitializeComponent();
+        _previewLoader = new ArchivePreviewController(
+            (session, row) => ReferenceEquals(_session, session) && !IsArchiveBusy && _entries.Contains(row),
+            ApplyReloadedEntry);
         _exportProgress = new ArchiveExportProgress(ExportProgressPanel, ExportProgressBar, ExportProgressText);
         _entries.FiltersChanged += OnFiltersChanged;
         DataContext = _entries;
@@ -95,11 +98,11 @@ public partial class MainWindow : Window
                 LoadProgressText.Text = "Cancelling…";
                 cancellation.Cancel();
             }
-            else if (_exportCancellation is { } exportCancellation)
+            else if (_exportProgress.IsActive)
             {
                 CancelButton.IsEnabled = false;
                 _exportProgress.ShowCancelling();
-                exportCancellation.Cancel();
+                _export.Cancel();
             }
         };
         ExtractAllButton.Click += async (_, _) => await ExtractAllAsync(false);
@@ -108,7 +111,7 @@ public partial class MainWindow : Window
         {
             if (_currentRow is { } row && ReferenceEquals(NpkFileListBox.SelectedItem, row))
             {
-                await ExtractRowsAsync([row], decoded: true);
+                await ExtractRowsAsync([row]);
             }
         };
         Preview.OpenViewerRequested += async viewerType => await OpenCurrentEntryInViewerAsync(viewerType);
@@ -261,7 +264,7 @@ public partial class MainWindow : Window
     }
 
     private bool OpensFolder => _config?.GameId is { Length: > 0 } id &&
-        GamePlugins.Get(id) is IFolderArchiveProvider;
+        GamePlugins.Get(id)?.GetCapability<IFolderArchiveProvider>() is not null;
 
     private async void OnOpenFileClick(object? sender, RoutedEventArgs e)
     {
@@ -477,11 +480,11 @@ public partial class MainWindow : Window
                 cancellation.Token.ThrowIfCancellationRequested();
                 // Bank payloads and the media they inline are no longer needed
                 // once the labels are applied; viewers reload on demand.
-                for (var index = 0; index < idxFile.FileCount; index++)
+                foreach (var handle in idxFile.EnumerateEntries())
                 {
-                    if (idxFile.HasEntryData(index) && idxFile.FindEntryById(index) is { IsSynthetic: false })
+                    if (handle.FindCached() is { DataReleased: false, IsSynthetic: false })
                     {
-                        idxFile.ReleaseEntryData(index);
+                        handle.ReleaseData();
                     }
                 }
                 RebuildRows();
@@ -538,58 +541,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// Payload reload for interactive paths; the read runs off the UI thread and
-    /// the row is updated after it completes.
-    /// </summary>
-    private async Task<ArchiveEntry?> EnsureRowDataAsync(EntryRow? row, CancellationToken cancellationToken = default)
-    {
-        var session = _session;
-        if (row is null || session is null || IsArchiveBusy || !_entries.Contains(row) ||
-            cancellationToken.IsCancellationRequested)
-        {
-            return null;
-        }
-        if (row.Entry is { DataReleased: false } loaded && loaded.GetLoadError() is null)
-        {
-            return loaded;
-        }
-        try
-        {
-            var (entry, hasBipedHead) = await session.RunAsync((_, _) =>
-            {
-                var decoded = row.Handle.Decode();
-                return (decoded, ArchiveEntryFilter.ContainsBipedHead(decoded.Data));
-            }, cancellationToken);
-            if (!ReferenceEquals(_session, session) || IsArchiveBusy || !_entries.Contains(row) ||
-                cancellationToken.IsCancellationRequested)
-            {
-                return null;
-            }
-            if (row.Entry is { DataReleased: false } current && current.GetLoadError() is null)
-            {
-                return current;
-            }
-
-            row.Handle.Publish(entry);
-            ApplyReloadedEntry(row, entry, hasBipedHead);
-            return entry.GetLoadError() is null ? entry : null;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested ||
-            !ReferenceEquals(_session, session))
-        {
-            return null;
-        }
-        catch (Exception exception)
-        {
-            if (ReferenceEquals(_session, session) && _entries.Contains(row))
-            {
-                row.IsError = true;
-            }
-            Log.Error($"Failed to load entry {row.Row}: {exception.Message}");
-            return null;
-        }
-    }
+    private Task<ArchiveEntry?> EnsureRowDataAsync(EntryRow? row) => _previewLoader.LoadAsync(_session, row);
 
     private void ApplyReloadedEntry(EntryRow row, ArchiveEntry entry, bool hasBipedHead)
     {
@@ -734,7 +686,7 @@ public partial class MainWindow : Window
         var currentPrimary = NpkFileListBox.SelectedItem;
         if (!ReferenceEquals(previousPrimary, currentPrimary))
         {
-            _previewLoadCancellation?.Cancel();
+            _previewLoader.Cancel();
         }
         if (!ReferenceEquals(_currentRow, currentPrimary))
         {
@@ -795,43 +747,33 @@ public partial class MainWindow : Window
         }
 
         UpdateEntryCount();
-        _previewLoadCancellation?.Cancel();
         if (_listLocked || IsArchiveBusy)
         {
+            _previewLoader.Cancel();
             return;
         }
         if (NpkFileListBox.SelectedItem is not EntryRow row)
         {
+            _previewLoader.Cancel();
             ClearSelectedPreview();
             return;
         }
 
-        using var cancellation = new CancellationTokenSource();
-        _previewLoadCancellation = cancellation;
         _currentRow = row;
         Preview.ShowPendingEntry(row.DisplayName);
-        try
+        await _previewLoader.ShowAsync(_session, row, entry =>
         {
-            var entry = await EnsureRowDataAsync(row, cancellation.Token);
-            if (cancellation.IsCancellationRequested || IsArchiveBusy ||
-                !ReferenceEquals(NpkFileListBox.SelectedItem, row))
+            if (!ReferenceEquals(NpkFileListBox.SelectedItem, row))
             {
-                return;
+                return Task.CompletedTask;
             }
             if (entry is null)
             {
                 Preview.ShowUnavailable();
-                return;
+                return Task.CompletedTask;
             }
-            await Preview.SetFileAsync(entry, row.DisplayName);
-        }
-        finally
-        {
-            if (ReferenceEquals(_previewLoadCancellation, cancellation))
-            {
-                _previewLoadCancellation = null;
-            }
-        }
+            return Preview.SetFileAsync(entry, row.DisplayName);
+        });
     }
 
     private async void OnListDoubleTapped(object? sender, TappedEventArgs e)
@@ -901,30 +843,30 @@ public partial class MainWindow : Window
 
         var menu = new ContextMenu();
         var extract = new MenuItem { Header = "Extract" };
-        extract.Click += async (_, _) => await ExtractRowsAsync(rows, decoded: true);
+        extract.Click += async (_, _) => await ExtractRowsAsync(rows);
         menu.Items.Add(extract);
 
-        if (rows.Any(row => row.Entry is null or { HasDecodedView: true }))
+        if (rows.Any(row => row.Handle.SupportsDirectRawRead || row.Entry is null or { HasDecodedView: true }))
         {
             var raw = new MenuItem { Header = "Extract Raw" };
-            raw.Click += async (_, _) => await ExtractRowsAsync(rows, decoded: false);
+            raw.Click += async (_, _) => await ExtractRowsAsync(rows, ExportMode.Raw);
             menu.Items.Add(raw);
         }
 
-        if (rows.Any(IsAudioRow))
+        if (rows.Any(ArchiveExportPlan.IsAudioRow))
         {
             var audio = new MenuItem { Header = "Extract Audio (transcode)" };
-            audio.Click += async (_, _) => await ExtractRowsAsync(rows, decoded: true, transcodeAudio: true);
+            audio.Click += async (_, _) => await ExtractRowsAsync(rows, ExportMode.Audio);
             menu.Items.Add(audio);
         }
 
-        if (rows.Any(IsNbsRow))
+        if (rows.Any(ArchiveExportPlan.IsNbsRow))
         {
             var video = new MenuItem { Header = "Extract Video" };
-            video.Click += async (_, _) => await ExtractNbsAsync(rows, "mkv");
+            video.Click += async (_, _) => await ExtractRowsAsync(rows, ExportMode.NbsVideo);
             menu.Items.Add(video);
             var mp3 = new MenuItem { Header = "Extract Audio (MP3)" };
-            mp3.Click += async (_, _) => await ExtractNbsAsync(rows, "mp3");
+            mp3.Click += async (_, _) => await ExtractRowsAsync(rows, ExportMode.NbsAudio);
             menu.Items.Add(mp3);
         }
 
@@ -1012,47 +954,10 @@ public partial class MainWindow : Window
     private async Task ExtractAllAsync(bool visibleOnly)
     {
         var rows = (visibleOnly ? _entries.Matches : _entries.Rows).ToList();
-        await ExtractRowsAsync(rows, decoded: true);
+        await ExtractRowsAsync(rows);
     }
 
-    private Task ExtractRowsAsync(List<EntryRow> rows, bool decoded, bool transcodeAudio = false)
-    {
-        var configured = _settings.GetString("audio.wwise_export", "origin");
-        var audioTarget = transcodeAudio ? "decoded" : configured;
-        if (transcodeAudio)
-        {
-            rows = rows.Where(IsAudioRow).ToList();
-        }
-        var videoTarget = _settings.GetString("video.nbs_export", "mkv");
-        var title = transcodeAudio
-            ? "Converting audio…"
-            : decoded ? "Extracting files…" : "Extracting raw files…";
-        return ExportWithPickerAsync(rows, new ArchiveExportOptions(decoded, audioTarget, videoTarget)
-        {
-            TexturesToPng = _settings.Get("export.textures_to_png", false),
-        }, title);
-    }
-
-    private static bool IsAudioRow(EntryRow row)
-    {
-        return IsAudioExtension(row.Entry?.Extension ?? Path.GetExtension(row.DisplayName).TrimStart('.')) ||
-            (row.Entry is null && IsAudioExtension(Path.GetExtension(row.IndexedName).TrimStart('.')));
-    }
-
-    private static bool IsAudioExtension(string extension) =>
-        extension.Equals("wem", StringComparison.OrdinalIgnoreCase) || AudioBank.IsBankExtension(extension);
-
-    private Task ExtractNbsAsync(List<EntryRow> rows, string kind) =>
-        ExportWithPickerAsync(rows.Where(IsNbsRow).ToList(),
-            new ArchiveExportOptions(true, "origin", "origin") { NbsOnlyTarget = kind },
-            "Exporting video…");
-
-    private static bool IsNbsRow(EntryRow row) =>
-        string.Equals(row.Entry?.Extension, "nbs", StringComparison.OrdinalIgnoreCase) ||
-        row.DisplayName.EndsWith(".nbs", StringComparison.OrdinalIgnoreCase) ||
-        row.IndexedName.EndsWith(".nbs", StringComparison.OrdinalIgnoreCase);
-
-    private async Task ExportWithPickerAsync(List<EntryRow> rows, ArchiveExportOptions options, string title)
+    private async Task ExtractRowsAsync(List<EntryRow> rows, ExportMode mode = ExportMode.Extract)
     {
         if (rows.Count == 0 || IsArchiveBusy || _session is not { } session || TopLevel.GetTopLevel(this) is not { } top)
         {
@@ -1066,53 +971,39 @@ public partial class MainWindow : Window
             return;
         }
 
-        var items = rows.Where(_entries.Contains)
-            .Select(row => new ArchiveExportItem(row.Row, row.Handle, row.DisplayName, row.Entry)).ToArray();
-        var root = folders[0].Path.LocalPath;
-        if (Directory.Exists(session.Reader.FilePath))
+        if (folders[0].TryGetLocalPath() is not { } root)
         {
-            options = options with { SourceFolder = session.Reader.FilePath };
+            await WindowDialogs.ShowMessageAsync(this, "Export", "Choose a local output folder.", okOnly: true);
+            return;
         }
-        if (options.SourceFolder is { } source && Path.GetRelativePath(source, root) == ".")
+        var plan = ArchiveExportPlan.Create(rows.Where(_entries.Contains), mode, _settings);
+        if (plan.Items.Length == 0)
+        {
+            return;
+        }
+        if (session.Reader.SourceFolder is { } source && Path.GetRelativePath(source, root) == ".")
         {
             await WindowDialogs.ShowMessageAsync(this, "Export", "Choose a different folder to avoid overwriting the original resources.", okOnly: true);
             return;
         }
 
-        await (_archiveOperation = RunExportAsync(session, items, root, options, title));
+        await (_archiveOperation = RunExportAsync(session, plan, root));
         if (!_closingRequested)
         {
             RefreshVisibleRows();
         }
     }
 
-    private async Task RunExportAsync(
-        ArchiveSession session, ArchiveExportItem[] items, string root, ArchiveExportOptions options, string title)
+    private async Task RunExportAsync(ArchiveSession session, ArchiveExportPlan plan, string root)
     {
-        using var cancellation = new CancellationTokenSource();
-        _exportCancellation = cancellation;
-        var progress = BeginExport(title, items.Length);
+        var progress = BeginExport(plan.Title, plan.Items.Length);
         IReadOnlyList<string> failures;
         try
         {
-            var jobs = _settings.Get("export.jobs", 0);
-            failures = await session.RunOperationAsync((reader, token) =>
-                ArchiveExport.RunAsync(items, root, options with { GameId = session.GameId },
-                    reader.CanDecodeConcurrently, jobs, progress, token), cancellation.Token);
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-            Log.Info($"Archive export cancelled: {root}");
-            return;
-        }
-        catch (Exception exception)
-        {
-            Log.Error($"Export could not finish: {exception.Message}");
-            failures = [exception.Message];
+            failures = await _export.RunAsync(session, plan, root, progress);
         }
         finally
         {
-            _exportCancellation = null;
             EndExport();
         }
 
@@ -1124,7 +1015,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private IProgress<int> BeginExport(string title, int total)
+    private IProgress<ArchiveExportUpdate> BeginExport(string title, int total)
     {
         var progress = _exportProgress.Begin(title, total);
         EntryCountText.IsVisible = false;
@@ -1197,7 +1088,7 @@ public partial class MainWindow : Window
     {
         var session = _session;
         _session = null;
-        _previewLoadCancellation?.Cancel();
+        _previewLoader.Cancel();
         _bipedHeadEntries.Clear();
 
         _viewerWindows.CloseAll();

@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Threading;
+using NeoXtractor.Core.Archives;
 
 namespace NeoXtractor.Gui.Archives;
 
@@ -10,7 +11,7 @@ internal sealed class ArchiveExportProgress(Control panel, ProgressBar bar, Text
 
     public bool IsActive { get; private set; }
 
-    public IProgress<int> Begin(string title, int total)
+    public IProgress<ArchiveExportUpdate> Begin(string title, int total)
     {
         IsActive = true;
         text.Text = $"{title} 0/{total}";
@@ -43,13 +44,14 @@ internal sealed class ArchiveExportProgress(Control panel, ProgressBar bar, Text
         text.Text = string.Empty;
     }
 
-    private sealed class Reporter(int total, Action<int, int> apply) : IProgress<int>
+    private sealed class Reporter(int total, Action<int, int> apply) : IProgress<ArchiveExportUpdate>
     {
         private readonly int _total = Math.Max(1, total);
         private long _lastTick;
 
-        public void Report(int value)
+        public void Report(ArchiveExportUpdate update)
         {
+            var value = update.Completed;
             var now = Environment.TickCount64;
             if (value < _total && now - _lastTick < 50)
             {

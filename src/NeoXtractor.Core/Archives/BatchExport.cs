@@ -83,7 +83,8 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
                 try
                 {
                     var clip = bank.ReadTrack(i).ConvertTo(target);
-                    await WriteAsync(Path.Combine(folder, $"{track.FileStem}.{clip.Extension}"), clip.Data, item, ct, i);
+                    var relative = ArchiveExportPath.FromEntryName($"{track.FileStem}.{clip.Extension}");
+                    await WriteAsync(Path.Combine(folder, relative), clip.Data, item, ct, i);
                 }
                 catch (Exception error) when (error is not (OutOfMemoryException or OperationCanceledException))
                 {

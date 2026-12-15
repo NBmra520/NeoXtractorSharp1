@@ -5,13 +5,13 @@ using NeoXtractor.Core.Wpk;
 
 namespace NeoXtractor.Core.Archives;
 
-/// <summary>Options that only apply to IDX/WPK archives.</summary>
+/// <summary>WPK settings and the game selection used for archive dispatch.</summary>
 public sealed record WpkOpenOptions
 {
     public bool MergeCounterpart { get; init; }
     public bool RestorePaths { get; init; }
 
-    /// <summary>Game plugin id, so path restoration uses that game's tables.</summary>
+    /// <summary>Selects the game provider and path tables. Omit to probe all archive providers.</summary>
     public string? GameId { get; init; }
 }
 
@@ -43,9 +43,12 @@ public static class ArchiveFactory
     public static IArchiveReader Open(string path, NpkReadOptions? options = null,
         WpkOpenOptions? wpkOptions = null)
     {
-        if (wpkOptions?.GameId is { Length: > 0 } id && GamePlugins.Get(id) is IFolderArchiveProvider folder)
+        var plugin = wpkOptions?.GameId is { Length: > 0 } id ? GamePlugins.Get(id) : null;
+        if (Directory.Exists(path))
         {
-            return folder.OpenFolder(path);
+            return plugin?.GetCapability<IFolderArchiveProvider>() is { } folder
+                ? folder.OpenFolder(path)
+                : new FolderArchiveReader(path, plugin?.LooseFileDecoder);
         }
 
         Span<byte> magic = stackalloc byte[4];
@@ -65,12 +68,24 @@ public static class ArchiveFactory
             return new IdxWpkFile(path, wpk.MergeCounterpart, wpk.RestorePaths, wpk.GameId);
         }
 
-        foreach (var provider in Providers.Value)
+        if (string.IsNullOrEmpty(wpkOptions?.GameId) || plugin?.ProbeAllArchiveProviders == true)
         {
-            if (provider.TryOpen(path, magic) is { } archive)
+            foreach (var provider in Providers.Value)
             {
-                return archive;
+                if (provider.TryOpen(path, magic) is { } archive)
+                {
+                    return archive;
+                }
             }
+        }
+        else if (plugin?.ArchiveProvider?.TryOpen(path, magic) is { } selected)
+        {
+            return selected;
+        }
+
+        if (plugin?.LooseFileDecoder is { } decoder)
+        {
+            return new FolderArchiveReader(new FileInfo(path), decoder);
         }
 
         throw new InvalidDataException($"Unsupported archive: {path} (magic {Convert.ToHexString(magic)})");

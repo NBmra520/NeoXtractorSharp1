@@ -106,6 +106,8 @@ neoxtractor-cli selftest --vectors vectors.json
 | `wj` | Westward Journey（西遊記） | `Wj` |
 | `generic` | 汎用フォールバック | `Generic` |
 
+`info`、`list`、`extract` でフォルダーを開けます。デコーダーがない場合は元のデータを保持します。`infla_new` は単一ファイルにも対応し、既存の `infla_res` も利用できます。`--raw` で元のデータを出力します。
+
 ## 開発
 
 ビルドには [.NET 11 SDK](https://dotnet.microsoft.com/download) が必要です。動画再生には LibVLC を使用します。Windows と macOS では NuGet 経由でランタイムが入りますが、Linux ではシステムの `libvlc` をインストールしてください。

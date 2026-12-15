@@ -6,7 +6,7 @@ namespace NeoXtractor.Core.Archives;
 
 /// <summary>
 /// Decodes archive entries on several threads and publishes them through
-/// <see cref="IArchiveReader.PublishEntry"/>.
+/// <see cref="ArchiveEntryHandle.Publish"/>.
 /// </summary>
 /// <remarks>
 /// Decoding runs on worker threads while publishing, the
@@ -47,19 +47,20 @@ public static class ParallelEntryLoader
         int maxDegreeOfParallelism,
         CancellationToken cancellationToken,
         bool retainData,
-        Action<int>? onEntryPublished = null)
+        Action<ArchiveEntry>? onEntryPublished = null)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(indices);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var pending = new List<int>(indices.Count);
+        var pending = new List<ArchiveEntryHandle>(indices.Count);
         foreach (var index in indices)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!reader.IsEntryLoaded(index))
+            var handle = reader.GetEntryHandle(index);
+            if (!handle.IsLoaded)
             {
-                pending.Add(index);
+                pending.Add(handle);
             }
         }
 
@@ -72,10 +73,10 @@ public static class ParallelEntryLoader
         var degree = Math.Clamp(maxDegreeOfParallelism, 1, pending.Count);
         if (degree == 1 || !reader.CanDecodeConcurrently)
         {
-            foreach (var index in pending)
+            foreach (var handle in pending)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Publish(reader, index, TryDecode(reader, index), retainData, onEntryPublished);
+                Publish(handle, TryDecode(handle), retainData, onEntryPublished);
             }
             cancellationToken.ThrowIfCancellationRequested();
             return;
@@ -87,7 +88,7 @@ public static class ParallelEntryLoader
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var workerToken = stop.Token;
-        using var results = new BlockingCollection<(int Index, ArchiveEntry? Entry)>(degree * 2);
+        using var results = new BlockingCollection<(ArchiveEntryHandle Handle, ArchiveEntry? Entry)>(degree * 2);
 
         var producer = Task.Run(() =>
         {
@@ -100,7 +101,7 @@ public static class ParallelEntryLoader
                         MaxDegreeOfParallelism = degree,
                         CancellationToken = workerToken,
                     },
-                    index => results.Add((index, TryDecode(reader, index)), workerToken));
+                    handle => results.Add((handle, TryDecode(handle)), workerToken));
             }
             catch (OperationCanceledException) when (workerToken.IsCancellationRequested)
             {
@@ -113,9 +114,9 @@ public static class ParallelEntryLoader
 
         try
         {
-            foreach (var (index, entry) in results.GetConsumingEnumerable(cancellationToken))
+            foreach (var (handle, entry) in results.GetConsumingEnumerable(cancellationToken))
             {
-                Publish(reader, index, entry, retainData, onEntryPublished);
+                Publish(handle, entry, retainData, onEntryPublished);
             }
         }
         catch
@@ -138,41 +139,40 @@ public static class ParallelEntryLoader
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    private static ArchiveEntry? TryDecode(IArchiveReader reader, int index)
+    private static ArchiveEntry? TryDecode(ArchiveEntryHandle handle)
     {
         try
         {
-            return reader.DecodeEntry(index);
+            return handle.Decode();
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException))
         {
-            Log.Error($"Failed to load entry {index}: {exception.Message}");
+            Log.Error($"Failed to load entry {handle.Ordinal}: {exception.Message}");
             return null;
         }
     }
 
     private static void Publish(
-        IArchiveReader reader,
-        int index,
+        ArchiveEntryHandle handle,
         ArchiveEntry? entry,
         bool retainData,
-        Action<int>? onEntryPublished)
+        Action<ArchiveEntry>? onEntryPublished)
     {
         if (entry is null)
         {
             return;
         }
 
-        reader.PublishEntry(index, entry);
+        handle.Publish(entry);
         try
         {
-            onEntryPublished?.Invoke(index);
+            onEntryPublished?.Invoke(entry);
         }
         finally
         {
             if (!retainData)
             {
-                reader.ReleaseEntryData(index);
+                handle.ReleaseData();
             }
         }
     }

@@ -9,12 +9,14 @@ namespace NeoXtractor.Plugin.LifeAfter;
 
 public sealed class LifeAfterPlugin : GamePlugin
 {
+    public LifeAfterPlugin()
+    {
+        RegisterCapability<IArchiveProvider>(new LifeAfterArchiveProvider());
+        RegisterCapability<IMeshParser>(new LifeAfterMeshParser());
+    }
+
     public override string GameId => "lifeafter";
     public override string DisplayName => "LifeAfter";
 
     public override GameConfig CreateConfig() => new() { GameId = GameId, Name = DisplayName };
-
-    public override IArchiveProvider ArchiveProvider { get; } = new LifeAfterArchiveProvider();
-
-    public override IMeshParser MeshParser { get; } = new LifeAfterMeshParser();
 }

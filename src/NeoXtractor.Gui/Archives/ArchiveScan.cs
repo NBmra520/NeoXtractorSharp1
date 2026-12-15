@@ -35,19 +35,18 @@ internal static class ArchiveScan
         foreach (var index in indices)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            RememberBipedHead(reader.FindEntryById(index));
+            RememberBipedHead(reader.GetEntryHandle(index).FindCached());
         }
 
         var published = 0;
         long releasedBytes = 0;
         var degree = Math.Clamp(Environment.ProcessorCount - 1, 1, 8);
-        ParallelEntryLoader.Load(reader, indices, degree, cancellationToken, retainData: false, index =>
+        ParallelEntryLoader.Load(reader, indices, degree, cancellationToken, retainData: false, entry =>
         {
             // Payloads become reclaimable after publication. Keep the existing collection
             // threshold for long scans that release many large arrays.
-            var entry = reader.FindEntryById(index);
             RememberBipedHead(entry);
-            releasedBytes += entry?.FileOriginalLength ?? 0;
+            releasedBytes += entry.FileOriginalLength;
             if (releasedBytes > CollectionThresholdBytes)
             {
                 releasedBytes = 0;

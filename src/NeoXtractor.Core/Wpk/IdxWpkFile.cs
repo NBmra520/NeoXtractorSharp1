@@ -33,7 +33,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
         return record.GetInfo() with { IsLooseFile = Mode == "idx" && WpkPathResolver.IsSlotFilePkg(record.PkgId) };
     }
 
-    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this, GetEntryInfo);
+    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this);
 
     /// <summary>Plugin id of the game this package belongs to, when known.</summary>
     public string? GameId { get; }

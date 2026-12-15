@@ -11,7 +11,7 @@ namespace NeoXtractor.Core.Npk;
 /// <summary>
 /// Main class for handling NPK/EXPK files, ported from core/npk/npk_file.py.
 /// </summary>
-public sealed class NpkFile : IArchiveReader
+public sealed class NpkFile : IIndexedArchiveReader
 {
     private const int HeaderSize = 24;
     private const int ShortRecordSize = 28;
@@ -57,9 +57,9 @@ public sealed class NpkFile : IArchiveReader
         protected override string Encryption => EncryptFlag.ToString();
     }
 
-    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this, GetEntryInfo);
+    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this);
 
-    private ArchiveEntryInfo GetEntryInfo(int index) => _indices[index].GetInfo();
+    public ArchiveEntryInfo GetEntryInfo(int index) => _indices[index].GetInfo();
 
     public string FilePath { get; }
 

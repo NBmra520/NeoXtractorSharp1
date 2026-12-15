@@ -67,7 +67,7 @@ public static class AudioBank
 
         var start = path.LastIndexOfAny(['/', '\\']) + 1;
         if (uint.TryParse(path.AsSpan(start, path.Length - start - 4), out var id) &&
-            GamePlugins.Get(gameId) is IWwiseMediaNames names && names.ResolveMedia(id, path) is { } track)
+            GamePlugins.Get(gameId)?.GetCapability<IWwiseMediaNames>() is { } names && names.ResolveMedia(id, path) is { } track)
         {
             return path[..start] + track.FileStem + ".wem";
         }
@@ -92,7 +92,7 @@ public static class AudioBank
 
         if (data.AsSpan().StartsWith("BKHD"u8))
         {
-            var names = gameId is null ? null : GamePlugins.Get(gameId) as IWwiseMediaNames;
+            var names = gameId is null ? null : GamePlugins.Get(gameId)?.GetCapability<IWwiseMediaNames>();
             return new WwiseBank(data, names, path);
         }
 

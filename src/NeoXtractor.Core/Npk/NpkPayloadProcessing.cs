@@ -10,92 +10,35 @@ public static class NpkPayloadProcessing
     public static void Process(ArchiveEntry entry, string entryPath,
         Func<ArchiveEntry, string, NpkPayloadLayer?>? unwrap = null)
     {
-        // Continuously strip simple wrappers and unpack nested payloads.
         entry.UnwrapLayers.Clear();
         string? outputFilename = null;
-        var seenSignatures = new HashSet<(int, byte[])>(new ByteArrayKeyComparer());
-        const int maxLayers = 32;
-        for (var layer = 0; layer < maxLayers; layer++)
+        var encrypted = false;
+
+        bool TryGameLayer(ArchiveEntry current, string path)
         {
-            var headLen = Math.Min(16, entry.Data.Length);
-            var signature = (entry.Data.Length, entry.Data[0..headLen]);
-            if (!seenSignatures.Add(signature))
+            var layer = unwrap?.Invoke(current, path);
+            if (layer is null)
             {
-                break;
+                return false;
             }
 
-            var stripped = Decompression.StripNoneWrapper(entry.Data);
-            if (!stripped.AsSpan().SequenceEqual(entry.Data))
+            current.Data = layer.Data;
+            outputFilename = layer.OutputFilename ?? outputFilename;
+            if (layer.IsEncrypted)
             {
-                entry.Data = stripped;
-                entry.UnwrapLayers.Add("NONE");
-                continue;
+                encrypted = true;
+                current.DataFlags |= ArchiveEntryDataFlags.Encrypted;
+                return false;
             }
+            current.UnwrapLayers.Add(layer.Name);
+            return true;
+        }
 
-            if (Decompression.CheckLz4Like(entry.Data))
-            {
-                byte[] unpacked;
-                try
-                {
-                    unpacked = Decompression.UnpackLz4Like(entry.Data);
-                }
-                catch
-                {
-                    break;
-                }
-                if (unpacked.Length > 0 && !unpacked.AsSpan().SequenceEqual(entry.Data))
-                {
-                    entry.Data = unpacked;
-                    entry.UnwrapLayers.Add("LZ4_LIKE");
-                    continue;
-                }
-            }
-
-            if (Decompression.CheckRotor(entry.Data))
-            {
-                byte[] unpacked;
-                try
-                {
-                    unpacked = Decompression.UnpackRotor(entry.Data);
-                }
-                catch (Exception exc)
-                {
-                    // The 2-byte marker can collide with ordinary payloads;
-                    // keep the original bytes rather than dropping the entry.
-                    Decompression.LogRotorFailure(entry.Filename, exc);
-                    break;
-                }
-
-                entry.DataFlags |= ArchiveEntryDataFlags.RotorPacked;
-                entry.Data = unpacked;
-                entry.UnwrapLayers.Add("ROTOR");
-                continue;
-            }
-
-            if (Decompression.CheckNxs3(entry.Data))
-            {
-                entry.DataFlags |= ArchiveEntryDataFlags.Nxs3Packed;
-                entry.Data = Decompression.UnpackNxs3(entry.Data);
-                entry.UnwrapLayers.Add("NXS3");
-                continue;
-            }
-
-            var gameLayer = unwrap?.Invoke(entry, entryPath);
-            if (gameLayer is not null)
-            {
-                entry.Data = gameLayer.Data;
-                outputFilename = gameLayer.OutputFilename ?? outputFilename;
-                if (gameLayer.IsEncrypted)
-                {
-                    entry.DataFlags |= ArchiveEntryDataFlags.Encrypted;
-                    ApplyFilename(entry, outputFilename);
-                    return;
-                }
-                entry.UnwrapLayers.Add(gameLayer.Name);
-                continue;
-            }
-
-            break;
+        PayloadPipeline.Unwrap(entry, entryPath, afterCompression: unwrap is null ? null : TryGameLayer);
+        if (encrypted)
+        {
+            ApplyFilename(entry, outputFilename);
+            return;
         }
 
         var binary = Detection.IsBinary(entry.Data);
@@ -129,23 +72,6 @@ public static class NpkPayloadProcessing
         {
             entry.Filename = filename;
             entry.Extension = Path.GetExtension(filename).TrimStart('.');
-        }
-    }
-
-    private sealed class ByteArrayKeyComparer : IEqualityComparer<(int, byte[])>
-    {
-        public bool Equals((int, byte[]) x, (int, byte[]) y) =>
-            x.Item1 == y.Item1 && x.Item2.AsSpan().SequenceEqual(y.Item2.AsSpan());
-
-        public int GetHashCode((int, byte[]) obj)
-        {
-            var hash = new HashCode();
-            hash.Add(obj.Item1);
-            foreach (var b in obj.Item2)
-            {
-                hash.Add(b);
-            }
-            return hash.ToHashCode();
         }
     }
 }
