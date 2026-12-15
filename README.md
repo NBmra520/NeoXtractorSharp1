@@ -106,6 +106,8 @@ Common options:
 | `wj` | Westward Journey | `Wj` |
 | `generic` | Generic fallback | `Generic` |
 
+Pass a folder to `info`, `list` or `extract`. Without a loose-file decoder, entries retain their original bytes. With `infla_new`, you can also open a single loose resource. The `infla_res` folder profile remains available. Use `--raw` to export original bytes.
+
 ## Development
 
 You will need the [.NET 11 SDK](https://dotnet.microsoft.com/download) to build the project. Video playback needs LibVLC: Windows and macOS ship the runtime through NuGet, on Linux install the system `libvlc`.

@@ -106,6 +106,8 @@ neoxtractor-cli selftest --vectors vectors.json
 | `wj` | Westward Journey（梦幻西游） | `Wj` |
 | `generic` | 通用回退 | `Generic` |
 
+将目录传给 `info`、`list`、`extract`。未提供散文件解码器的插件保留原始内容。`infla_new` 也支持单个散文件，原有 `infla_res` 配置仍可用。使用 `--raw` 导出原始数据。
+
 ## 开发
 
 构建需要 [.NET 11 SDK](https://dotnet.microsoft.com/download)。视频播放依赖 LibVLC：Windows 和 macOS 通过 NuGet 提供运行时，Linux 需要安装系统 `libvlc`。

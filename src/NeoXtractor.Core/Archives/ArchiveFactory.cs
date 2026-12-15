@@ -43,9 +43,12 @@ public static class ArchiveFactory
     public static IArchiveReader Open(string path, NpkReadOptions? options = null,
         WpkOpenOptions? wpkOptions = null)
     {
-        if (wpkOptions?.GameId is { Length: > 0 } id && GamePlugins.Get(id) is IFolderArchiveProvider folder)
+        var plugin = wpkOptions?.GameId is { Length: > 0 } id ? GamePlugins.Get(id) : null;
+        if (Directory.Exists(path))
         {
-            return folder.OpenFolder(path);
+            return plugin is IFolderArchiveProvider folder
+                ? folder.OpenFolder(path)
+                : new FolderArchiveReader(path, plugin?.LooseFileDecoder);
         }
 
         Span<byte> magic = stackalloc byte[4];
@@ -71,6 +74,11 @@ public static class ArchiveFactory
             {
                 return archive;
             }
+        }
+
+        if (plugin?.LooseFileDecoder is { } decoder)
+        {
+            return new FolderArchiveReader(new FileInfo(path), decoder);
         }
 
         throw new InvalidDataException($"Unsupported archive: {path} (magic {Convert.ToHexString(magic)})");

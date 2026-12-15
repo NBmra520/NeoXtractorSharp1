@@ -81,7 +81,7 @@ internal static class ArchiveCommands
         var failed = 0;
         var encrypted = 0;
 
-        var batch = new BatchExport(ArchiveCommandOptions.Jobs(options), Directory.Exists(file) ? file : null);
+        var batch = new BatchExport(ArchiveCommandOptions.Jobs(options), npk.SourceFolder);
         var items = npk.EnumerateEntries().Select((handle, ordinal) => (handle, ordinal))
             .Where(item =>
             {
@@ -135,14 +135,8 @@ internal static class ArchiveCommands
 
     private static string RequireArchive(Dictionary<string, string> options)
     {
-        if (options.TryGetValue("game", out var id) &&
-            NeoXtractor.Core.Plugins.GamePlugins.Get(id) is IFolderArchiveProvider)
+        if (options.TryGetValue("file", out var path) && Directory.Exists(path))
         {
-            if (!options.TryGetValue("file", out var path) || !Directory.Exists(path))
-            {
-                throw new ArgumentException("Select an existing resource folder.");
-            }
-
             return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         }
 

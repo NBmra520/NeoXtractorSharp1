@@ -1069,9 +1069,9 @@ public partial class MainWindow : Window
         var items = rows.Where(_entries.Contains)
             .Select(row => new ArchiveExportItem(row.Row, row.Handle, row.DisplayName, row.Entry)).ToArray();
         var root = folders[0].Path.LocalPath;
-        if (Directory.Exists(session.Reader.FilePath))
+        if (session.Reader.SourceFolder is { } sourceFolder)
         {
-            options = options with { SourceFolder = session.Reader.FilePath };
+            options = options with { SourceFolder = sourceFolder };
         }
         if (options.SourceFolder is { } source && Path.GetRelativePath(source, root) == ".")
         {

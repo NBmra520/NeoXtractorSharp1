@@ -13,6 +13,8 @@ public abstract class InflaPlugin : GamePlugin, IWwiseMediaNames
 {
     private static readonly Lazy<Dictionary<uint, Dictionary<string, AudioBankTrack>>> Names = new(LoadNames);
 
+    public override ILooseFileDecoder LooseFileDecoder { get; } = new InflaResDecoder();
+
     public override IMeshParser MeshParser { get; } = new InflaMeshParser();
 
     public AudioBankTrack? ResolveMedia(uint id, string path)

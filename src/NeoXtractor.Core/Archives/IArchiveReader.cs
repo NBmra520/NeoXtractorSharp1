@@ -7,6 +7,8 @@ namespace NeoXtractor.Core.Archives;
 public interface IArchiveReader : IDisposable
 {
     string FilePath { get; }
+    /// <summary>Protect existing loose resources under this directory during export.</summary>
+    string? SourceFolder => Directory.Exists(FilePath) ? FilePath : null;
     string ArchiveType { get; }
     int FileCount { get; }
 

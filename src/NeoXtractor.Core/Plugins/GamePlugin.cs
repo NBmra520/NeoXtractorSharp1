@@ -27,6 +27,8 @@ public abstract class GamePlugin
 
     public virtual IArchiveProvider? ArchiveProvider => null;
 
+    public virtual ILooseFileDecoder? LooseFileDecoder => null;
+
     public virtual INpkExtension? NpkExtension => null;
 
     public virtual IMeshParser? MeshParser => null;
