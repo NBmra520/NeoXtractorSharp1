@@ -69,7 +69,7 @@ internal sealed class ScriptPathsCommand : IGameCommand
             ArchiveEntry entry;
             try
             {
-                entry = archive.DecodeEntry(i);
+                entry = archive.GetEntryHandle(i).Decode();
             }
             catch (Exception exception) when (exception is InvalidDataException or IOException)
             {

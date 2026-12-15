@@ -240,7 +240,7 @@ public static class BnkMedia
     }
 
     /// <summary>Find the entry that already stores this media stream inside a bank.</summary>
-    private static (int Row, byte[] Data)? StreamCopy(IArchiveReader archive, byte[] payload,
+    private static (int Row, byte[] Data)? StreamCopy(IArchiveIndexEditor archive, byte[] payload,
         ref Dictionary<StreamKey, int>? index)
     {
         var key = StreamKeyOf(payload);
@@ -261,7 +261,7 @@ public static class BnkMedia
         }
     }
 
-    private static Dictionary<StreamKey, int> BuildStreamMediaIndex(IArchiveReader archive)
+    private static Dictionary<StreamKey, int> BuildStreamMediaIndex(IArchiveIndexEditor archive)
     {
         var index = new Dictionary<StreamKey, int>();
         for (var row = 0; row < archive.FileCount; row++)

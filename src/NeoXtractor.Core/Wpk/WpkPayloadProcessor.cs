@@ -291,98 +291,34 @@ public sealed class WpkPayloadProcessor
 
     /// <summary>Continuously strip simple wrappers and unpack nested payloads.</summary>
     public void UnwrapNestedPayloads(ArchiveEntry entry, string context)
+        => PayloadPipeline.Unwrap(entry, context, beforeCompression: TryUnwrapContainer);
+
+    private bool TryUnwrapContainer(ArchiveEntry entry, string context)
     {
-        var seenSignatures = new HashSet<string>();
-        const int maxLayers = 32;
-        for (var layer = 0; layer < maxLayers; layer++)
+        var (enonStripped, didStripEnon) = MaybeStripEnonHeader(entry.Data, context);
+        if (didStripEnon)
         {
-            var headLen = Math.Min(16, entry.Data.Length);
-            var signature = $"{entry.Data.Length}:{Convert.ToHexString(entry.Data, 0, headLen)}";
-            if (!seenSignatures.Add(signature))
-            {
-                Log.Debug($"Nested payload unwrap stopped on repeated signature: {context} len={entry.Data.Length}");
-                break;
-            }
-
-            var stripped = Decompression.StripNoneWrapper(entry.Data);
-            if (!stripped.AsSpan().SequenceEqual(entry.Data))
-            {
-                entry.Data = stripped;
-                entry.UnwrapLayers.Add("NONE");
-                continue;
-            }
-
-            var (enonStripped, didStripEnon) = MaybeStripEnonHeader(entry.Data, context);
-            if (didStripEnon)
-            {
-                entry.Data = enonStripped;
-                entry.UnwrapLayers.Add("ENON");
-                continue;
-            }
-
-            var (dtszData, didDtsz) = MaybeUnpackDtsz(entry.Data, context);
-            if (didDtsz)
-            {
-                entry.Data = dtszData;
-                entry.UnwrapLayers.Add("DTSZ");
-                continue;
-            }
-
-            var (coblData, didCobl) = MaybeUnpackCobl(entry.Data, context);
-            if (didCobl)
-            {
-                entry.Data = coblData;
-                entry.UnwrapLayers.Add("COBL");
-                continue;
-            }
-
-            if (Decompression.CheckLz4Like(entry.Data))
-            {
-                byte[] unpacked;
-                try
-                {
-                    unpacked = Decompression.UnpackLz4Like(entry.Data);
-                }
-                catch (Exception exc)
-                {
-                    Log.Warning($"LZ4-like unpack failed for {context}: {exc.Message}");
-                    break;
-                }
-                if (unpacked.Length > 0 && !unpacked.AsSpan().SequenceEqual(entry.Data))
-                {
-                    entry.Data = unpacked;
-                    entry.UnwrapLayers.Add("LZ4_LIKE");
-                    continue;
-                }
-            }
-
-            if (Decompression.CheckRotor(entry.Data))
-            {
-                byte[] unpacked;
-                try
-                {
-                    unpacked = Decompression.UnpackRotor(entry.Data);
-                }
-                catch (Exception exc)
-                {
-                    Decompression.LogRotorFailure(context, exc);
-                    break;
-                }
-                entry.DataFlags |= ArchiveEntryDataFlags.RotorPacked;
-                entry.Data = unpacked;
-                entry.UnwrapLayers.Add("ROTOR");
-                continue;
-            }
-
-            if (Decompression.CheckNxs3(entry.Data))
-            {
-                entry.DataFlags |= ArchiveEntryDataFlags.Nxs3Packed;
-                entry.Data = Decompression.UnpackNxs3(entry.Data);
-                entry.UnwrapLayers.Add("NXS3");
-                continue;
-            }
-
-            break;
+            entry.Data = enonStripped;
+            entry.UnwrapLayers.Add("ENON");
+            return true;
         }
+
+        var (dtszData, didDtsz) = MaybeUnpackDtsz(entry.Data, context);
+        if (didDtsz)
+        {
+            entry.Data = dtszData;
+            entry.UnwrapLayers.Add("DTSZ");
+            return true;
+        }
+
+        var (coblData, didCobl) = MaybeUnpackCobl(entry.Data, context);
+        if (didCobl)
+        {
+            entry.Data = coblData;
+            entry.UnwrapLayers.Add("COBL");
+            return true;
+        }
+
+        return false;
     }
 }

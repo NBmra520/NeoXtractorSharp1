@@ -158,14 +158,16 @@ public static class GamePlugins
             }
         }
 
-        var ordered = plugins.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray();
+        var initialized = new Dictionary<string, GamePlugin>(StringComparer.OrdinalIgnoreCase);
         // Initialize only the surviving plugins: an ignored duplicate must not
         // get a chance to overwrite the global mapping registry.
-        foreach (var (gameId, plugin) in ordered)
+        foreach (var (gameId, plugin) in plugins.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             try
             {
                 plugin.Initialize();
+                plugin.SealCapabilities();
+                initialized.Add(gameId, plugin);
             }
             catch (Exception exception)
             {
@@ -173,8 +175,8 @@ public static class GamePlugins
             }
         }
 
-        Log.Info($"Game plugins: {string.Join(", ", ordered.Select(pair => pair.Key))}");
-        return new PluginCatalog(Array.AsReadOnly(ordered.Select(pair => pair.Value).ToArray()), plugins);
+        Log.Info($"Game plugins: {string.Join(", ", initialized.Keys)}");
+        return new PluginCatalog(Array.AsReadOnly(initialized.Values.ToArray()), initialized);
     }
 
     /// <summary>

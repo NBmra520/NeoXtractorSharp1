@@ -6,7 +6,7 @@ using NeoXtractor.Plugin.EggyParty.Npk;
 
 namespace NeoXtractor.Plugin.EggyParty.Patch;
 
-internal sealed class PatchArchive(string filePath, string archiveType, List<PatchEntry> entries) : IArchiveReader
+internal sealed class PatchArchive(string filePath, string archiveType, List<PatchEntry> entries) : IIndexedArchiveReader
 {
     private static readonly EggyPartyNpkExtension NpkExtension = new();
     private readonly ConcurrentDictionary<int, ArchiveEntry> _loaded = new();
@@ -16,9 +16,9 @@ internal sealed class PatchArchive(string filePath, string archiveType, List<Pat
     public int FileCount => entries.Count;
     public bool CanDecodeConcurrently => true;
 
-    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this, GetEntryInfo);
+    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this);
 
-    private ArchiveEntryInfo GetEntryInfo(int index)
+    public ArchiveEntryInfo GetEntryInfo(int index)
     {
         var row = entries[index];
         var compression = new CompressionType(row.Compression);

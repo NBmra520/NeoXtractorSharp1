@@ -58,79 +58,46 @@ internal static class ArchiveCommands
     public static async Task<int> ExtractAsync(Dictionary<string, string> options)
     {
         var file = RequireArchive(options);
-        var readOptions = ArchiveCommandOptions.BuildReadOptions(options);
-        var decoded = !options.ContainsKey("raw");
-        var texturesToPng = options.ContainsKey("textures-to-png");
         var filter = options.GetValueOrDefault("filter");
         var outputDir = options.GetValueOrDefault("out")
-                        ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!,
+                        ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file)) ?? file,
                             Path.GetFileNameWithoutExtension(file) + "_extracted");
-        if (Directory.Exists(file) && Path.GetRelativePath(file, outputDir) == ".")
+        var settings = new ArchiveExportOptions
         {
-            throw new ArgumentException("Choose an output folder different from the source folder.");
-        }
-        Directory.CreateDirectory(outputDir);
-
-        using var npk = ArchiveFactory.Open(file, readOptions, new WpkOpenOptions
-        {
-            MergeCounterpart = options.ContainsKey("merge-counterpart"),
-            RestorePaths = options.ContainsKey("restore-paths"),
+            Decoded = !options.ContainsKey("raw"),
+            TexturesToPng = options.ContainsKey("textures-to-png"),
             GameId = options.GetValueOrDefault("game"),
-        });
-        var exported = 0;
-        var failed = 0;
-        var encrypted = 0;
-
-        var batch = new BatchExport(ArchiveCommandOptions.Jobs(options), npk.SourceFolder);
-        var items = npk.EnumerateEntries().Select((handle, ordinal) => (handle, ordinal))
-            .Where(item =>
-            {
-                var name = item.handle.Info.Filename;
-                return Matches(name, filter) || Matches(AudioBank.ResolveWemPath(name, options.GetValueOrDefault("game")), filter);
-            }).ToArray();
-        await batch.RunAsync(items.Length, npk.CanDecodeConcurrently, i => BatchExport.Estimate(items[i].handle.Info),
-            async (i, token) =>
+            Jobs = ArchiveCommandOptions.Jobs(options)
+        };
+        using var archive = Open(options);
+        var items = archive.EnumerateEntries()
+            .Select(handle => new ArchiveExportItem(handle, handle.Info.Filename))
+            .Where(item => Matches(item.DisplayName, filter) ||
+                Matches(AudioBank.ResolveWemPath(item.DisplayName, settings.GameId), filter))
+            .ToArray();
+        var result = await ArchiveExport.RunAsync(archive, items, outputDir, settings,
+            CancellationToken.None, new ExtractionProgress(items.Length));
+        foreach (var failure in result.Failures)
         {
-            var (handle, ordinal) = items[i];
-            var index = handle.Info;
-            try
-            {
-                // A one-pass export has no consumers of the decoded-entry cache.
-                var entry = handle.Decode();
-                if (entry.GetLoadError() is { } error)
-                {
-                    throw new InvalidDataException(error);
-                }
-
-                var filename = entry.GetExportFilename(decoded);
-                var name = ArchiveExportPath.FromEntryName(decoded
-                    ? AudioBank.ResolveWemPath(filename, options.GetValueOrDefault("game"))
-                    : filename);
-                var target = Path.Combine(outputDir, name);
-                await batch.WriteEntryAsync(target, entry, decoded, texturesToPng, i, token);
-                if (entry.DataFlags.HasFlag(ArchiveEntryDataFlags.Encrypted))
-                {
-                    Interlocked.Increment(ref encrypted);
-                }
-                var done = Interlocked.Increment(ref exported);
-                if (done % 100 == 0)
-                {
-                    Console.WriteLine($"[{done}/{items.Length}] extracted...");
-                }
-            }
-            catch (Exception exc) when (exc is not (OperationCanceledException or OutOfMemoryException))
-            {
-                Interlocked.Increment(ref failed);
-                Console.Error.WriteLine($"entry {ordinal} ({index.Filename}): {exc.Message}");
-            }
-        }, CancellationToken.None);
-
-        Console.WriteLine($"Done: {exported} extracted, {failed} failed -> {outputDir}");
-        if (encrypted > 0)
-        {
-            Console.WriteLine($"Encrypted payloads preserved: {encrypted}");
+            Console.Error.WriteLine($"entry {failure.Index} ({failure.Filename}): {failure.Message}");
         }
-        return failed > 0 ? 1 : 0;
+        Console.WriteLine($"Done: {result.Exported} extracted, {result.Failed} failed -> {outputDir}");
+        if (result.Encrypted > 0)
+        {
+            Console.WriteLine($"Encrypted payloads preserved: {result.Encrypted}");
+        }
+        return result.Failed > 0 ? 1 : 0;
+    }
+
+    private sealed class ExtractionProgress(int total) : IProgress<ArchiveExportUpdate>
+    {
+        public void Report(ArchiveExportUpdate update)
+        {
+            if (update.Succeeded && update.Exported % 100 == 0)
+            {
+                Console.WriteLine($"[{update.Exported}/{total}] extracted...");
+            }
+        }
     }
 
     private static string RequireArchive(Dictionary<string, string> options)

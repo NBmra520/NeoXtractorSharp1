@@ -11,11 +11,13 @@ namespace NeoXtractor.Plugin.InflaNew;
 
 public abstract class InflaPlugin : GamePlugin, IWwiseMediaNames
 {
+    protected InflaPlugin()
+    {
+        RegisterCapability<ILooseFileDecoder>(new InflaResDecoder());
+        RegisterCapability<IMeshParser>(new InflaMeshParser());
+    }
+
     private static readonly Lazy<Dictionary<uint, Dictionary<string, AudioBankTrack>>> Names = new(LoadNames);
-
-    public override ILooseFileDecoder LooseFileDecoder { get; } = new InflaResDecoder();
-
-    public override IMeshParser MeshParser { get; } = new InflaMeshParser();
 
     public AudioBankTrack? ResolveMedia(uint id, string path)
     {

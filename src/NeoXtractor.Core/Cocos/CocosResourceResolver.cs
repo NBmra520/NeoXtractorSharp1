@@ -267,8 +267,11 @@ public sealed partial class CocosResourceResolver
         return parsed;
     }
 
-    private static ArchiveEntry ReadDependency(IArchiveReader archive, int index) =>
-        archive.FindEntryById(index) is { DataReleased: false } cached ? cached : archive.DecodeEntry(index);
+    private static ArchiveEntry ReadDependency(IArchiveReader archive, int index)
+    {
+        var handle = archive.GetEntryHandle(index);
+        return handle.FindCached() is { DataReleased: false } cached ? cached : handle.Decode();
+    }
 
     private ImageData? Decode(ArchiveEntry entry)
     {

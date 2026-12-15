@@ -8,6 +8,12 @@ namespace NeoXtractor.Plugin.IdentityV;
 
 public sealed class IdentityVPlugin : GamePlugin
 {
+    public IdentityVPlugin()
+    {
+        RegisterCapability<IMeshParser>(new Id5FloatMeshParser());
+        RegisterCapability<IGameSelfTest>(new IdentityVSelfTest());
+    }
+
     public override string GameId => "identity_v";
 
     public override string DisplayName => "Identity V";
@@ -25,8 +31,4 @@ public sealed class IdentityVPlugin : GamePlugin
         new Cli.PathIndexCommand(),
         new Cli.WwiseIndexCommand(),
     ];
-
-    public override IMeshParser MeshParser { get; } = new Id5FloatMeshParser();
-
-    public override IGameSelfTest? SelfTest => new IdentityVSelfTest();
 }

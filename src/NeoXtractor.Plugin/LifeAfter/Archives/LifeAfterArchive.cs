@@ -10,7 +10,7 @@ namespace NeoXtractor.Plugin.LifeAfter.Archives;
 
 internal sealed class LifeAfterArchive(
     string path, FileStream stream, string archiveType, IReadOnlyList<LifeAfterEntry> entries, bool scripts)
-    : IArchiveReader
+    : IIndexedArchiveReader
 {
     private readonly SafeFileHandle _file = stream.SafeFileHandle;
     private readonly ConcurrentDictionary<int, ArchiveEntry> _loaded = new();
@@ -20,9 +20,9 @@ internal sealed class LifeAfterArchive(
     public int FileCount => entries.Count;
     public bool CanDecodeConcurrently => true;
 
-    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this, GetEntryInfo);
+    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this);
 
-    private ArchiveEntryInfo GetEntryInfo(int index)
+    public ArchiveEntryInfo GetEntryInfo(int index)
     {
         var row = entries[index];
         return new ArchiveEntryInfo(row.Name, row.Id, row.Offset, row.StoredLength, row.DecodedLength,

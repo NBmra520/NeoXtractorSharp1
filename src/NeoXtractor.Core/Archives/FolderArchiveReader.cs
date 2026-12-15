@@ -4,7 +4,7 @@ using NeoXtractor.Core.Plugins;
 
 namespace NeoXtractor.Core.Archives;
 
-public sealed class FolderArchiveReader : IArchiveReader
+public sealed class FolderArchiveReader : IIndexedArchiveReader, IRawEntrySource
 {
     private readonly ILooseFileDecoder? _decoder;
     private readonly string _root;
@@ -42,9 +42,9 @@ public sealed class FolderArchiveReader : IArchiveReader
     public int FileCount => _files.Length;
     public bool CanDecodeConcurrently => _decoder?.CanDecodeConcurrently ?? true;
 
-    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this, GetInfo);
+    public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this);
 
-    private ArchiveEntryInfo GetInfo(int index)
+    public ArchiveEntryInfo GetEntryInfo(int index)
     {
         var file = _files[index];
         var name = Path.GetRelativePath(_root, file.FullName).Replace('\\', '/');
@@ -54,9 +54,13 @@ public sealed class FolderArchiveReader : IArchiveReader
         };
     }
 
-    public ArchiveEntry DecodeEntry(int index)
+    public ArchiveEntry DecodeEntry(int index) => ReadEntry(index, decode: true);
+
+    public ArchiveEntry ReadRaw(int index) => ReadEntry(index, decode: false);
+
+    private ArchiveEntry ReadEntry(int index, bool decode)
     {
-        var info = GetInfo(index);
+        var info = GetEntryInfo(index);
         if (info.StoredLength > Array.MaxLength)
         {
             throw new IOException($"Resource exceeds the in-memory size limit: {info.Filename}");
@@ -64,7 +68,7 @@ public sealed class FolderArchiveReader : IArchiveReader
 
         var source = SharedFile.ReadAllBytes(_files[index].FullName);
         var extension = Path.GetExtension(info.Filename).TrimStart('.');
-        var result = _decoder?.Decode(info.Filename, source);
+        var result = decode ? _decoder?.Decode(info.Filename, source) : null;
         var data = result?.Data ?? source;
         var entry = new ArchiveEntry
         {
@@ -87,7 +91,7 @@ public sealed class FolderArchiveReader : IArchiveReader
             entry.Extension = string.IsNullOrEmpty(result.Extension)
                 ? Detection.GetExt(data, entry.DataFlags) : result.Extension;
         }
-        else if (extension.Length == 0)
+        else if (decode && extension.Length == 0)
         {
             entry.Extension = Detection.GetExt(data, entry.DataFlags);
         }

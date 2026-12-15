@@ -16,6 +16,7 @@ internal static class ImageCommand
         {
             using var archive = ArchiveFactory.Open(file, ArchiveCommandOptions.BuildReadOptions(options), new WpkOpenOptions
             {
+                GameId = options.GetValueOrDefault("game"),
                 MergeCounterpart = options.ContainsKey("merge-counterpart"),
                 RestorePaths = options.ContainsKey("restore-paths"),
             });
@@ -23,7 +24,7 @@ internal static class ImageCommand
             ArchiveEntry? entry = null;
             if (int.TryParse(entrySpec, out var entryId))
             {
-                entry = archive.LoadEntry(entryId);
+                entry = archive.GetEntryHandle(entryId).Load();
             }
             else
             {
