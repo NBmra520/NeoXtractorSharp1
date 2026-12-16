@@ -31,26 +31,55 @@ public static class ArchiveExportPath
 
     public static string FromEntryName(string name, string fallback = "_")
     {
-        var parts = name.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
-            .Where(part => part != ".")
-            .Select(SanitizeComponent)
-            .ToArray();
-        return parts.Length == 0 ? SanitizeComponent(fallback) : Path.Combine(parts);
+        if (name.AsSpan().IndexOfAny('/', '\\') < 0)
+        {
+            return SanitizeComponent(name is "" or "." ? fallback : name);
+        }
+
+        var parts = name.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        var count = 0;
+        foreach (var part in parts)
+        {
+            if (part != ".")
+            {
+                parts[count++] = SanitizeComponent(part);
+            }
+        }
+        return count == 0 ? SanitizeComponent(fallback) : Path.Combine(parts.AsSpan(0, count));
     }
 
     private static string SanitizeComponent(string component)
     {
-        var name = string.Concat(component.Select(character =>
-            char.IsControl(character) || character is '/' or '\\' || ReservedCharacters.Contains(character) ? '_' : character))
-            .TrimEnd(' ', '.');
+        var name = component.TrimEnd(' ', '.');
         if (name.Length == 0)
         {
             return "_";
         }
 
-        var stem = name.Split('.', 2)[0].TrimEnd(' ').ToUpperInvariant();
-        return IsDeviceName(stem) ? "_" + name : name;
+        foreach (var character in name)
+        {
+            if (IsReserved(character))
+            {
+                name = string.Create(name.Length, name, static (destination, source) =>
+                {
+                    for (var i = 0; i < source.Length; i++)
+                    {
+                        destination[i] = IsReserved(source[i]) ? '_' : source[i];
+                    }
+                });
+                break;
+            }
+        }
+
+        var dot = name.IndexOf('.');
+        var stem = (dot < 0 ? name.AsSpan() : name.AsSpan(0, dot)).TrimEnd(' ');
+        return stem.Length is 3 or 4 or 6 or 7 && IsDeviceName(stem.ToString().ToUpperInvariant())
+            ? "_" + name
+            : name;
     }
+
+    private static bool IsReserved(char character) =>
+        char.IsControl(character) || character is '/' or '\\' || ReservedCharacters.Contains(character);
 
     private static bool IsDeviceName(string stem) =>
         stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||

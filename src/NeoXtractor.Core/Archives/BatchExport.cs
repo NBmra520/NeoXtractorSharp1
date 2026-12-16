@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using NeoXtractor.Core.Audio;
 using NeoXtractor.Core.Images;
 
@@ -9,6 +10,7 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
     public const int MaxJobs = 32;
     private readonly int _jobs = jobs <= 0 ? Math.Min(Environment.ProcessorCount, 8) : Math.Min(jobs, MaxJobs);
     private readonly ExportFileSet _files = new(sourceFolder);
+    private volatile string? _lastDirectory;
 
     public int FilesWritten => _files.Written;
     public int FilesRenamed => _files.Renamed;
@@ -41,7 +43,7 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
             }
             else
             {
-                await Parallel.ForEachAsync(Enumerable.Range(start, end - start), options, async (index, ct) =>
+                await Parallel.ForAsync(start, end, options, async (index, ct) =>
                 {
                     await export(index, ct).ConfigureAwait(false);
                     if (progress is not null)
@@ -106,12 +108,33 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
         token.ThrowIfCancellationRequested();
         path = Path.GetFullPath(path);
         var folder = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(folder);
+        if (_lastDirectory != folder)
+        {
+            Directory.CreateDirectory(folder);
+            _lastDirectory = folder;
+        }
+
         var temp = Path.Combine(folder, Path.GetRandomFileName());
+        // Keep short writes on the current worker. Larger writes remain cancellable.
+        var synchronous = data.Length <= 64 * 1024 && Thread.CurrentThread.IsThreadPoolThread;
+        var options = synchronous ? FileOptions.None : FileOptions.Asynchronous;
+        var handle = OpenTemporaryFile(temp, folder, options);
         var committed = false;
         try
         {
-            await File.WriteAllBytesAsync(temp, data, token).ConfigureAwait(false);
+            using (handle)
+            {
+                token.ThrowIfCancellationRequested();
+                if (synchronous)
+                {
+                    RandomAccess.Write(handle, data, 0);
+                }
+                else
+                {
+                    await RandomAccess.WriteAsync(handle, data, 0, token).ConfigureAwait(false);
+                }
+            }
+
             _files.Commit(temp, path, item, track, token);
             committed = true;
         }
@@ -121,6 +144,19 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
             {
                 File.Delete(temp);
             }
+        }
+    }
+
+    private static SafeFileHandle OpenTemporaryFile(string path, string directory, FileOptions options)
+    {
+        try
+        {
+            return File.OpenHandle(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, options);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            Directory.CreateDirectory(directory);
+            return File.OpenHandle(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, options);
         }
     }
 }
