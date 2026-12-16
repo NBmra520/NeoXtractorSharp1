@@ -17,6 +17,7 @@ public sealed class EggyPartyPlugin : GamePlugin
         RegisterCapability<INpkExtension>(new EggyPartyNpkExtension());
         RegisterCapability<IMeshParser>(new EggyPartyMeshParser());
         RegisterCapability<IGameSelfTest>(new EggyPartySelfTest());
+        RegisterCapability<IReadOnlyList<IGameCommand>>([new ScriptPathsCommand()]);
     }
 
     internal const string Id = "eggyparty";
@@ -24,6 +25,4 @@ public sealed class EggyPartyPlugin : GamePlugin
     public override string DisplayName => "EggyParty";
 
     public override GameConfig CreateConfig() => new() { GameId = GameId, Name = DisplayName };
-
-    public override IReadOnlyList<IGameCommand> Commands { get; } = [new ScriptPathsCommand()];
 }

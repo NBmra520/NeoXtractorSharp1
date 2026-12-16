@@ -203,7 +203,7 @@ smallest useful extraction within the current solution.
   and cryptography in the plugin.
 - Core owns the shared mesh model, generic parser and mesh converters.
   Put game-specific mesh parsers in the corresponding plugin and expose them
-  through `GamePlugin.MeshParser` (`IMeshParser`). The GUI uses the game chosen
+  through `RegisterCapability<IMeshParser>`. The GUI uses the game chosen
   when opening the archive. The CLI accepts `mesh <file> --game <id>`.
   Pass only that game's parser to `MeshLoader`. It tries the selected parser
   once, then the generic parser if needed. With no game-specific parser,
@@ -263,13 +263,17 @@ smallest useful extraction within the current solution.
   lookup rely on it. Register `IGameMappingSupport` on the game plugin.
   Use the open archive's `Mapping` for restoration, VFS lookup and Wwise.
   `PathMapping.ForGame` uses the default only when the game ID is absent.
-  Check explicit, unselected and unsupported games. The older
-  `PathMapping.Resolve` retains its fallback for external callers.
-- Register shared services with `RegisterCapability<T>` during construction
-  or `Initialize`. Discovery publishes successfully initialized plugins
-  with registration closed. `GetCapability<T>` checks the registered contract
-  first, then the plugin's own interfaces. Existing virtual properties remain
-  available for plugins that override them.
+  An explicit game without mapping support returns no mapping.
+- Register every service with `RegisterCapability<T>` during construction
+  or `Initialize`. Use the exact interface consumed by the host. A plugin
+  implementing a service directly must register `this` under that interface.
+  Register CLI commands together as `IReadOnlyList<IGameCommand>`.
+  A configuration-only profile needs no services.
+- Discovery closes registration before publishing each initialized plugin.
+  Use `GetCapability<T>()` on the selected plugin. Use
+  `GamePlugins.Capabilities<T>()` for operations spanning installed games.
+  Rebuild external plugins with the current Core after migrating virtual
+  service properties and global mapping registrations.
 - For a content-specific transformation, use the `FormatProcessor`
   pipeline and keep format parsing in its owning domain. External
   processors are discovered separately, including

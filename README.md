@@ -102,7 +102,9 @@ When several files in one export share an output path, the last one in export or
 | `eggyparty` | EggyParty | `EggyParty` |
 | `hpma` | Harry Potter: Magic Awakened | `Hpma` |
 | `lifeafter` | LifeAfter | `LifeAfter` |
-| `infla_new` | Infinite Lagrange - New | `InflaNew` |
+| `infla_new` | Infinite Lagrange - Mobile | `InflaNew` |
+| `infla_pc` | Infinite Lagrange - PC | `InflaNew` |
+| `infla_res` | Infinite Lagrange - Res | `InflaNew` |
 | `omy_omrc` | Onmyoji | `OmyOmrc` |
 | `smc` | Super Mecha Champions | `Smc` |
 | `wj` | Westward Journey | `Wj` |
@@ -112,7 +114,9 @@ Pass a folder to `info`, `list` or `extract`. Without a loose-file decoder, entr
 
 When opening files, built-in NPK and IDX/WPK signatures take precedence. Omit `--game` or select `generic` for automatic archive provider discovery. A specific game selects its own provider before falling back to its loose-file decoder.
 
-Plugin authors should rebuild against the updated Core. Ordered readers implement `IIndexedArchiveReader` and expose metadata via `GetEntryInfo`. Use `ArchiveEntryHandle.FromIndex(this)` for enumeration. Implement `IRawEntrySource` only if the reader can provide the original export bytes and name directly. Reacquire handles after replacing an index.
+Game plugins must register each service in the constructor or `Initialize` using `RegisterCapability<T>`. For example, a plugin that implements `IFolderArchiveProvider` calls `RegisterCapability<IFolderArchiveProvider>(this)`. Register CLI commands as `IReadOnlyList<IGameCommand>` and path mapping as `IGameMappingSupport`. Replace virtual service properties and global mapping registrations, then rebuild against the current Core.
+
+Ordered readers implement `IIndexedArchiveReader` and expose metadata via `GetEntryInfo`. Use `ArchiveEntryHandle.FromIndex(this)` for enumeration. Implement `IRawEntrySource` only if the reader can provide the original export bytes and name directly. Reacquire handles after replacing an index.
 
 ## Development
 

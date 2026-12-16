@@ -102,13 +102,17 @@ neoxtractor-cli selftest --vectors vectors.json
 | `eggyparty` | EggyParty（蛋仔派对） | `EggyParty` |
 | `hpma` | Harry Potter: Magic Awakened | `Hpma` |
 | `lifeafter` | LifeAfter（明日之后） | `LifeAfter` |
-| `infla_new` | Infinite Lagrange - New（无尽的拉格朗日） | `InflaNew` |
+| `infla_new` | Infinite Lagrange - 移动端（无尽的拉格朗日） | `InflaNew` |
+| `infla_pc` | Infinite Lagrange - PC（无尽的拉格朗日） | `InflaNew` |
+| `infla_res` | Infinite Lagrange - Res（无尽的拉格朗日） | `InflaNew` |
 | `omy_omrc` | Onmyoji（阴阳师） | `OmyOmrc` |
 | `smc` | Super Mecha Champions（机动都市阿尔法） | `Smc` |
 | `wj` | Westward Journey（梦幻西游） | `Wj` |
 | `generic` | 通用回退 | `Generic` |
 
 将目录传给 `info`、`list`、`extract`。未提供散文件解码器的插件保留原始内容。`infla_new` 也支持单个散文件，原有 `infla_res` 配置仍可用。使用 `--raw` 导出原始数据。
+
+游戏插件在构造函数或 `Initialize` 中用 `RegisterCapability<T>` 显式注册每项能力。插件自身实现 `IFolderArchiveProvider` 时，调用 `RegisterCapability<IFolderArchiveProvider>(this)`。CLI 命令统一注册为 `IReadOnlyList<IGameCommand>`，路径映射注册为 `IGameMappingSupport`。旧插件请将虚属性和全局映射注册迁移到上述接口，再用当前 Core 重新编译。
 
 ## 开发
 

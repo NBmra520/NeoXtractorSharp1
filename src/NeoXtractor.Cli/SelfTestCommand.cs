@@ -126,9 +126,9 @@ internal static class SelfTestCommand
         check("expk.decrypt", expk.GetProperty("output").GetString()!,
             Convert.ToHexString(new ExpkKeyGenerator().Decrypt(expkInput)));
 
-        foreach (var plugin in GamePlugins.Installed)
+        foreach (var selfTest in GamePlugins.Capabilities<IGameSelfTest>())
         {
-            plugin.SelfTest?.RunSharedVectors(root, check);
+            selfTest.RunSharedVectors(root, check);
         }
 
         foreach (var item in root.GetProperty("xor").EnumerateArray())
@@ -498,7 +498,7 @@ internal static class SelfTestCommand
     {
         foreach (var plugin in GamePlugins.Installed)
         {
-            if (plugin.SelfTest is not { } selfTest)
+            if (plugin.GetCapability<IGameSelfTest>() is not { } selfTest)
             {
                 continue;
             }

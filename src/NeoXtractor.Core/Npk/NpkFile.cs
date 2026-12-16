@@ -19,7 +19,7 @@ public sealed class NpkFile : IIndexedArchiveReader
     private const int RecordFieldsSize = 24;
 
     private static readonly Lazy<INpkExtension[]> Extensions = new(() =>
-        GamePlugins.Installed.Select(plugin => plugin.NpkExtension).OfType<INpkExtension>().ToArray());
+        GamePlugins.Capabilities<INpkExtension>().ToArray());
 
     private readonly FileStream _stream;
     private readonly Lock _statefulDecodeGate = new();

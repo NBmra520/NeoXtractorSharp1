@@ -1,14 +1,6 @@
-using NeoXtractor.Core.Archives;
-using NeoXtractor.Core.Mesh;
-using NeoXtractor.Core.Npk;
-
 namespace NeoXtractor.Core.Plugins;
 
-/// <summary>
-/// Base class for a game plugin. Each <c>NeoXtractor.Plugin.&lt;GameId&gt;</c>
-/// assembly contributes one definition describing that game's read options and
-/// naming rules.
-/// </summary>
+/// <summary>Defines one game profile and the services it explicitly registers with the host.</summary>
 public abstract class GamePlugin
 {
     private readonly Dictionary<Type, object> _capabilities = [];
@@ -28,44 +20,14 @@ public abstract class GamePlugin
         }
     }
 
-    // Legacy registration calls made by a synchronous Initialize belong to that plugin.
-    [ThreadStatic]
-    private static GamePlugin? _initializing;
-
-    internal static GamePlugin? Initializing => _initializing;
-
     internal void InitializeAndSeal()
     {
-        var previous = _initializing;
-        _initializing = this;
-        try
-        {
-            Initialize();
-            _sealed = true;
-        }
-        finally
-        {
-            _initializing = previous;
-        }
+        Initialize();
+        _sealed = true;
     }
 
-    internal static bool TryRegisterDuringInitialization<T>(string gameId, T capability) where T : class
-    {
-        if (_initializing is not { } plugin)
-        {
-            return false;
-        }
-        if (!string.Equals(plugin.GameId, gameId, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException($"Plugin {plugin.GameId} cannot register a capability for {gameId}.");
-        }
-        plugin.RegisterCapability(capability);
-        return true;
-    }
-
-    /// <summary>Explicit registrations take precedence over interfaces implemented by the plugin itself.</summary>
-    public T? GetCapability<T>() where T : class =>
-        _capabilities.TryGetValue(typeof(T), out var value) ? (T)value : this as T;
+    /// <summary>Returns the service registered for this exact contract, or null when absent.</summary>
+    public T? GetCapability<T>() where T : class => _capabilities.GetValueOrDefault(typeof(T)) as T;
 
     /// <summary>Stable identifier, such as <c>identity_v</c>.</summary>
     public abstract string GameId { get; }
@@ -83,18 +45,4 @@ public abstract class GamePlugin
 
     /// <summary>Generic profiles can opt into discovery across installed archive providers.</summary>
     public virtual bool ProbeAllArchiveProviders => false;
-
-    public virtual IArchiveProvider? ArchiveProvider => GetCapability<IArchiveProvider>();
-
-    public virtual ILooseFileDecoder? LooseFileDecoder => GetCapability<ILooseFileDecoder>();
-
-    public virtual INpkExtension? NpkExtension => GetCapability<INpkExtension>();
-
-    public virtual IMeshParser? MeshParser => GetCapability<IMeshParser>();
-
-    /// <summary>Extra CLI commands the host should dispatch to this plugin.</summary>
-    public virtual IReadOnlyList<IGameCommand> Commands => [];
-
-    /// <summary>Regression vectors contributed to <c>selftest</c>, when any.</summary>
-    public virtual IGameSelfTest? SelfTest => GetCapability<IGameSelfTest>();
 }

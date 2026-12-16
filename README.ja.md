@@ -102,13 +102,17 @@ neoxtractor-cli selftest --vectors vectors.json
 | `eggyparty` | EggyParty（エッグパーティ） | `EggyParty` |
 | `hpma` | Harry Potter: Magic Awakened | `Hpma` |
 | `lifeafter` | LifeAfter（明日之后） | `LifeAfter` |
-| `infla_new` | Infinite Lagrange - New（果てなきラグランジュ） | `InflaNew` |
+| `infla_new` | Infinite Lagrange - モバイル（果てなきラグランジュ） | `InflaNew` |
+| `infla_pc` | Infinite Lagrange - PC（果てなきラグランジュ） | `InflaNew` |
+| `infla_res` | Infinite Lagrange - Res（果てなきラグランジュ） | `InflaNew` |
 | `omy_omrc` | Onmyoji（陰陽師） | `OmyOmrc` |
 | `smc` | Super Mecha Champions（機動都市アルファ） | `Smc` |
 | `wj` | Westward Journey（西遊記） | `Wj` |
 | `generic` | 汎用フォールバック | `Generic` |
 
 `info`、`list`、`extract` でフォルダーを開けます。デコーダーがない場合は元のデータを保持します。`infla_new` は単一ファイルにも対応し、既存の `infla_res` も利用できます。`--raw` で元のデータを出力します。
+
+ゲームプラグインはコンストラクターまたは `Initialize` で `RegisterCapability<T>` を使って各機能を登録します。プラグイン自身が `IFolderArchiveProvider` を実装する場合も `RegisterCapability<IFolderArchiveProvider>(this)` を呼び出します。CLI コマンドは `IReadOnlyList<IGameCommand>`、パスの対応付けは `IGameMappingSupport` として登録します。旧プラグインは仮想プロパティとグローバル登録を移行し、現在の Core で再ビルドしてください。
 
 ## 開発
 

@@ -162,7 +162,7 @@ internal static class Program
     }
 
     private static IGameCommand? FindGameCommand(string name) =>
-        GamePlugins.Installed
-            .SelectMany(plugin => plugin.Commands)
+        GamePlugins.Capabilities<IReadOnlyList<IGameCommand>>()
+            .SelectMany(commands => commands)
             .FirstOrDefault(command => string.Equals(command.Name, name, StringComparison.OrdinalIgnoreCase));
 }
