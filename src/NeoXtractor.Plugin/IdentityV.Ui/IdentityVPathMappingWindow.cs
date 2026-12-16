@@ -43,7 +43,7 @@ public sealed class IdentityVPathMappingWindow : Window
         _archive = archive;
         _idxPath = idxPath;
         _existingIndex = existingIndex;
-        _mapping = PathMapping.Resolve(archive?.GameId);
+        _mapping = archive?.Mapping;
         _index = existingIndex ?? _mapping?.CreateWwiseMapping();
         // Wwise packages are not always named exactly `wwise.idx` (hot-update
         // variants are common), so treat any `*wwise*.idx` as Wwise-scoped.

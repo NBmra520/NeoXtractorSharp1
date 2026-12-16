@@ -4,7 +4,9 @@ namespace NeoXtractor.Core.Archives;
 public sealed class ArchiveEntry
 {
     private string? _extension;
-    private string _sourceExtension = string.Empty;
+    private ArchivePayload _payload = new([]);
+    private List<string>? _layers;
+    private Dictionary<string, object?>? _metadata;
 
     public ArchiveEntry()
     {
@@ -27,7 +29,13 @@ public sealed class ArchiveEntry
     public uint FileOriginalLength { get; set; }
     public string IndexHash { get; set; } = string.Empty;
 
-    public byte[] Data { get; set; } = [];
+    public ArchivePayload Payload => _payload;
+
+    public byte[] Data
+    {
+        get => _payload.Data;
+        set => _payload = new ArchivePayload(value, _payload.Source);
+    }
 
     /// <summary>Entry bytes were synthesized in memory (bank media) and cannot be reloaded.</summary>
     public bool IsSynthetic { get; set; }
@@ -36,19 +44,30 @@ public sealed class ArchiveEntry
     /// The payload was discarded to keep large archives out of memory; calling
     /// <c>LoadEntry</c> again restores it from the package.
     /// </summary>
-    public bool DataReleased { get; internal set; }
+    public bool DataReleased => _payload.IsReleased;
 
-    /// <summary>Drop the payload while keeping every metadata field.</summary>
+    /// <summary>Release only after consumers finish with this instance.</summary>
     public void ReleaseData()
     {
-        if (IsSynthetic)
+        if (!IsSynthetic)
         {
-            return;
+            _payload = default;
+        }
+    }
+
+    /// <summary>Detach cache metadata without invalidating a viewer still holding this entry.</summary>
+    public ArchiveEntry WithoutPayload()
+    {
+        if (IsSynthetic || DataReleased)
+        {
+            return this;
         }
 
-        Data = [];
-        SourceData = null;
-        DataReleased = true;
+        var copy = (ArchiveEntry)MemberwiseClone();
+        copy._payload = default;
+        copy._layers = _layers is null ? null : [.. _layers];
+        copy._metadata = _metadata is null ? null : new(_metadata);
+        return copy;
     }
 
     public ArchiveEntryDataFlags DataFlags { get; set; } = ArchiveEntryDataFlags.None;
@@ -56,22 +75,28 @@ public sealed class ArchiveEntry
     public ArchiveEntryState State { get; set; } = ArchiveEntryState.Unloaded;
 
     /// <summary>Wrappers removed during payload decoding.</summary>
-    public List<string> UnwrapLayers { get; } = [];
+    public List<string> UnwrapLayers => _layers ??= [];
 
     /// <summary>Original source bytes when a format processor produced a decoded view.</summary>
-    public byte[]? SourceData { get; set; }
-
-    public string SourceExtension
+    public byte[]? SourceData
     {
-        get => _sourceExtension;
-        set => _sourceExtension = value;
+        get => _payload.Source;
+        set
+        {
+            if (!DataReleased || value is not null)
+            {
+                _payload = new ArchivePayload(Data, value);
+            }
+        }
     }
+
+    public string SourceExtension { get; set; } = string.Empty;
 
     public string? ProcessedBy { get; set; }
 
     public bool HasDecodedView { get; set; }
 
-    public Dictionary<string, object?> FormatMetadata { get; } = [];
+    public Dictionary<string, object?> FormatMetadata => _metadata ??= [];
 
     /// <summary>Category determined by the file extension (WPK loader stores it here).</summary>
     public string Category { get; set; } = ArchiveEntryCategories.Other;
@@ -89,9 +114,11 @@ public sealed class ArchiveEntry
         set => _extension = value;
     }
 
+    internal void ResetLayers() => _layers?.Clear();
+
     public string? GetLoadError()
     {
-        if (FormatMetadata.GetValueOrDefault("load_error")?.ToString() is { Length: > 0 } message)
+        if (_metadata?.GetValueOrDefault("load_error")?.ToString() is { Length: > 0 } message)
         {
             return message;
         }
@@ -99,44 +126,10 @@ public sealed class ArchiveEntry
         return DataFlags.HasFlag(ArchiveEntryDataFlags.Error) ? "Could not decode the archive entry." : null;
     }
 
-    public byte[] GetExportData(bool decoded = true)
-    {
-        if (decoded || !HasDecodedView || SourceData is null)
-        {
-            return Data;
-        }
-        return SourceData;
-    }
+    public byte[] GetExportData(bool decoded = true) => _payload.ForExport(decoded || !HasDecodedView);
 
-    public string GetExportFilename(bool decoded = true)
-    {
-        var filename = Filename;
-        var baseName = Path.Combine(
-            Path.GetDirectoryName(filename) ?? string.Empty,
-            Path.GetFileNameWithoutExtension(filename));
-        var existingExt = Path.GetExtension(filename);
-
-        if (decoded)
-        {
-            if (HasDecodedView && _extension is not null)
-            {
-                return existingExt.Length > 0 ? $"{baseName}.{_extension}" : $"{filename}.{_extension}";
-            }
-            return filename;
-        }
-
-        if (!HasDecodedView)
-        {
-            return filename;
-        }
-
-        var sourceExt = SourceExtension.Length > 0 ? SourceExtension : Extension;
-        if (existingExt.Length > 0)
-        {
-            return sourceExt.Length > 0 ? $"{baseName}.{sourceExt}" : filename;
-        }
-        return sourceExt.Length > 0 ? $"{filename}.{sourceExt}" : filename;
-    }
+    public string GetExportFilename(bool decoded = true) =>
+        ArchiveExportPath.SelectFilename(Filename, HasDecodedView, _extension, SourceExtension, decoded);
 
     public void SaveToFile(string path, bool decoded = true)
     {

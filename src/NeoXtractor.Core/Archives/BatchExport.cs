@@ -1,20 +1,21 @@
+using Microsoft.Win32.SafeHandles;
 using NeoXtractor.Core.Audio;
 using NeoXtractor.Core.Images;
 
 namespace NeoXtractor.Core.Archives;
 
-/// <summary>Schedules one export and commits duplicate paths in source order.</summary>
+/// <summary>Schedules decoding and writes for one export.</summary>
 public sealed class BatchExport(int jobs, string? sourceFolder = null)
 {
     public const int MaxJobs = 32;
-    private const long Budget = 256L << 20;
     private readonly int _jobs = jobs <= 0 ? Math.Min(Environment.ProcessorCount, 8) : Math.Min(jobs, MaxJobs);
-    private readonly Lock _gate = new();
-    private readonly Dictionary<string, (int Item, int Track)> _written =
-        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly ExportFileSet _files = new(sourceFolder);
+    private volatile string? _lastDirectory;
 
-    public static long Estimate(ArchiveEntryInfo info) =>
-        Math.Clamp(info.StoredLength, 0, Budget) + 3 * Math.Clamp(info.OriginalLength, 0, Budget);
+    public int FilesWritten => _files.Written;
+    public int FilesRenamed => _files.Renamed;
+
+    public static long Estimate(ArchiveEntryInfo info) => ArchiveWorkBudget.Estimate(info);
 
     public Task RunAsync(int count, bool concurrent, Func<int, long> estimate,
         Func<int, CancellationToken, ValueTask> export, CancellationToken token, IProgress<int>? progress = null)
@@ -29,20 +30,7 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
         token.ThrowIfCancellationRequested();
         for (var start = 0; start < count;)
         {
-            // Bound each wave by estimated payload bytes. Oversized items run alone.
-            var end = start;
-            long remaining = Budget;
-            do
-            {
-                token.ThrowIfCancellationRequested();
-                var size = Math.Clamp(estimate(end), 4096, Budget);
-                if (size > remaining)
-                {
-                    break;
-                }
-                remaining -= size;
-                end++;
-            } while (end < count && remaining > 0);
+            var end = ArchiveWorkBudget.EndExclusive(start, count, estimate, token);
 
             if (jobs == 1 || end == start + 1)
             {
@@ -55,7 +43,7 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
             }
             else
             {
-                await Parallel.ForEachAsync(Enumerable.Range(start, end - start), options, async (index, ct) =>
+                await Parallel.ForAsync(start, end, options, async (index, ct) =>
                 {
                     await export(index, ct).ConfigureAwait(false);
                     if (progress is not null)
@@ -120,31 +108,35 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
         token.ThrowIfCancellationRequested();
         path = Path.GetFullPath(path);
         var folder = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(folder);
+        if (_lastDirectory != folder)
+        {
+            Directory.CreateDirectory(folder);
+            _lastDirectory = folder;
+        }
+
         var temp = Path.Combine(folder, Path.GetRandomFileName());
+        // Keep short writes on the current worker. Larger writes remain cancellable.
+        var synchronous = data.Length <= 64 * 1024 && Thread.CurrentThread.IsThreadPoolThread;
+        var options = synchronous ? FileOptions.None : FileOptions.Asynchronous;
+        var handle = OpenTemporaryFile(temp, folder, options);
         var committed = false;
         try
         {
-            await File.WriteAllBytesAsync(temp, data, token).ConfigureAwait(false);
-            lock (_gate)
+            using (handle)
             {
                 token.ThrowIfCancellationRequested();
-                if (_written.TryGetValue(path, out var last) && last.CompareTo((item, track)) > 0)
+                if (synchronous)
                 {
-                    return;
+                    RandomAccess.Write(handle, data, 0);
                 }
-                if (sourceFolder is not null && !_written.ContainsKey(path) && File.Exists(path))
+                else
                 {
-                    var relative = Path.GetRelativePath(sourceFolder, path);
-                    if (!Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                    {
-                        throw new IOException($"Refusing to overwrite a source resource: {relative}");
-                    }
+                    await RandomAccess.WriteAsync(handle, data, 0, token).ConfigureAwait(false);
                 }
-                File.Move(temp, path, overwrite: true);
-                committed = true;
-                _written[path] = (item, track);
             }
+
+            _files.Commit(temp, path, item, track, token);
+            committed = true;
         }
         finally
         {
@@ -152,6 +144,19 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
             {
                 File.Delete(temp);
             }
+        }
+    }
+
+    private static SafeFileHandle OpenTemporaryFile(string path, string directory, FileOptions options)
+    {
+        try
+        {
+            return File.OpenHandle(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, options);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            Directory.CreateDirectory(directory);
+            return File.OpenHandle(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, options);
         }
     }
 }

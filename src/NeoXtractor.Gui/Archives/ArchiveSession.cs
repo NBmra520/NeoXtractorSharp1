@@ -1,4 +1,7 @@
+using NeoXtractor.Core;
 using NeoXtractor.Core.Archives;
+using NeoXtractor.Core.Mapping;
+using NeoXtractor.Gui.Models;
 
 namespace NeoXtractor.Gui.Archives;
 
@@ -12,6 +15,43 @@ internal sealed class ArchiveSession(IArchiveReader reader, string? gameId) : IA
     public IArchiveReader Reader { get; } = reader;
 
     public string? GameId { get; } = gameId;
+
+    public IWwiseMapping? WwiseIndex { get; set; }
+    public HashSet<ArchiveEntry> BipedHeadEntries { get; } = new(ReferenceEqualityComparer.Instance);
+    private readonly ArchivePreviewCache _previews = new();
+
+    public static Task<ArchiveSession> OpenAsync(string path, GameConfig? config, CancellationToken token)
+    {
+        var gameId = config?.GameId;
+        var options = new WpkOpenOptions
+        {
+            MergeCounterpart = config?.WwiseEventMap == true,
+            // Resolved names let the initial scan skip known file types.
+            RestorePaths = true,
+            GameId = gameId,
+        };
+        return Task.Run(() =>
+        {
+            var reader = ArchiveFactory.Open(path, config?.CreateNpkReadOptions(), options);
+            if (token.IsCancellationRequested)
+            {
+                reader.Dispose();
+                token.ThrowIfCancellationRequested();
+            }
+            return new ArchiveSession(reader, gameId);
+        }, token);
+    }
+
+    public ArchiveEntry RememberPreview(EntryRow row, ArchiveEntry entry)
+    {
+        if (Reader.CanReloadEntries)
+        {
+            _previews.Touch(row, entry, BipedHeadEntries);
+        }
+        return entry;
+    }
+
+    public void ReleasePreviews() => _previews.ReleaseAll(BipedHeadEntries);
 
     public Task<T> RunAsync<T>(
         Func<IArchiveReader, CancellationToken, T> operation, CancellationToken cancellationToken = default)
@@ -39,8 +79,9 @@ internal sealed class ArchiveSession(IArchiveReader reader, string? gameId) : IA
                 return await operation(Reader, linked.Token).ConfigureAwait(false);
             });
 
-            // A failed caller must not prevent subsequent work or disposal.
-            _pending = Task.WhenAny(current);
+            // Keep only a completion signal. Task.WhenAny would also retain the last payload.
+            _pending = current.ContinueWith(static _ => { }, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             return current;
         }
     }
@@ -62,6 +103,9 @@ internal sealed class ArchiveSession(IArchiveReader reader, string? gameId) : IA
         finally
         {
             await pending.ConfigureAwait(false);
+            _previews.Clear();
+            BipedHeadEntries.Clear();
+            WwiseIndex = null;
             _stopping.Dispose();
             Reader.Dispose();
         }

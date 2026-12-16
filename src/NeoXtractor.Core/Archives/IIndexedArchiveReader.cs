@@ -3,6 +3,9 @@ namespace NeoXtractor.Core.Archives;
 /// <summary>Storage operations for readers backed by an ordered entry table.</summary>
 public interface IIndexedArchiveReader : IArchiveReader
 {
+    /// <summary>Increment when replacing or reordering the table, under exclusive access.</summary>
+    long IndexVersion => 0;
+
     ArchiveEntryHandle IArchiveReader.GetEntryHandle(int ordinal) => new(this, ordinal);
 
     ArchiveEntryInfo GetEntryInfo(int index);

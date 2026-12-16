@@ -19,11 +19,13 @@ public sealed class NpkFile : IIndexedArchiveReader
     private const int RecordFieldsSize = 24;
 
     private static readonly Lazy<INpkExtension[]> Extensions = new(() =>
-        GamePlugins.Installed.Select(plugin => plugin.NpkExtension).OfType<INpkExtension>().ToArray());
+        GamePlugins.Capabilities<INpkExtension>().ToArray());
 
     private readonly FileStream _stream;
+    private readonly INpkExtension? _extension;
     private readonly Lock _statefulDecodeGate = new();
     private Arc4? _arcKey;
+    private readonly Dictionary<IndexRecord, Arc4> _entryStarts = [];
     private ExpkKeyGenerator? _keyGenerator;
     private bool _hasNameTable;
     private bool _disposed;
@@ -45,7 +47,7 @@ public sealed class NpkFile : IIndexedArchiveReader
     public NpkReadOptions Options { get; }
 
     private readonly List<IndexRecord> _indices = [];
-    private readonly Dictionary<int, ArchiveEntry> _entries = [];
+    private readonly ArchiveEntryCache _cache = new();
 
     private sealed class IndexRecord : ArchiveIndexRecord
     {
@@ -66,9 +68,15 @@ public sealed class NpkFile : IIndexedArchiveReader
     public string ArchiveType => FileType.ToString();
 
     public NpkFile(string filePath, NpkReadOptions? options = null)
+        : this(filePath, options, null)
+    {
+    }
+
+    internal NpkFile(string filePath, NpkReadOptions? options, INpkExtension? extension)
     {
         FilePath = filePath;
         Options = options ?? new NpkReadOptions();
+        _extension = extension;
 
         Log.Info($"Opening NPK file: {filePath}");
 
@@ -318,6 +326,7 @@ public sealed class NpkFile : IIndexedArchiveReader
             var companionName = i < companionNames.Length ? companionNames[i] : null;
             var signatureKey = $"0x{index.FileSignature:x}";
             index.Filename = archiveName ?? companionName ?? Options.IndexedEntryPaths?.GetValueOrDefault(signatureKey)
+                ?? _extension?.FindEntryPath(index.FileSignature)
                 ?? indexExtension?.FindEntryPath(index.FileSignature) ?? signatureKey;
 
             Log.Debug($"Index {i}: {index.GetInfo()}");
@@ -377,39 +386,16 @@ public sealed class NpkFile : IIndexedArchiveReader
     private static long ReadFileOffset(ReadOnlySpan<byte> fields) =>
         ((long)fields[23] << 32) | BinaryPrimitives.ReadUInt32LittleEndian(fields);
 
-    public bool IsEntryLoaded(int index) => _entries.ContainsKey(index);
+    public bool IsEntryLoaded(int index) => _cache.Find(index) is not null;
 
-    public bool HasEntryData(int index) =>
-        _entries.TryGetValue(index, out var entry) && !entry.DataReleased;
+    public bool HasEntryData(int index) => _cache.Find(index) is { DataReleased: false };
 
-    public void ReleaseEntryData(int index)
-    {
-        if (_entries.TryGetValue(index, out var entry))
-        {
-            entry.ReleaseData();
-        }
-    }
+    public void ReleaseEntryData(int index) => _cache.Release(index);
 
-    public ArchiveEntry? FindEntryByName(string path)
-    {
-        path = path.Replace("/", "\\").Split('.', 2)[0];
-        for (var ind = 0; ind < _entries.Count; ind++)
-        {
-            if (_entries.TryGetValue(ind, out var entry) && entry.Basename.Contains(path))
-            {
-                return entry;
-            }
-        }
-        return null;
-    }
+    public ArchiveEntry? FindEntryByName(string path) => _cache.FindByName(path);
 
     public ArchiveEntry? FindEntryById(int index)
     {
-        if (index >= 0 && index < _indices.Count && _entries.TryGetValue(index, out var entry))
-        {
-            return entry;
-        }
-
         if (index < 0 || index >= _indices.Count)
         {
             var failed = new ArchiveEntry();
@@ -417,8 +403,7 @@ public sealed class NpkFile : IIndexedArchiveReader
             failed.DataFlags |= ArchiveEntryDataFlags.Error;
             return failed;
         }
-
-        return null;
+        return _cache.Find(index);
     }
 
     /// <summary>
@@ -426,6 +411,7 @@ public sealed class NpkFile : IIndexedArchiveReader
     /// per entry, so those archives must be decoded in index order.
     /// </summary>
     public bool CanDecodeConcurrently => HashMode != 3;
+    public bool CanReloadEntries => true;
 
     /// <summary>
     /// Loads an entry into the entry cache using the archive's own stream.
@@ -457,7 +443,7 @@ public sealed class NpkFile : IIndexedArchiveReader
     public ArchiveEntry DecodeEntry(int index) => DecodeEntry(index, ReadPayloadAt);
 
     /// <summary>Publishes a decoded entry into the entry cache.</summary>
-    public void PublishEntry(int index, ArchiveEntry entry) => _entries[index] = entry;
+    public void PublishEntry(int index, ArchiveEntry entry) => _cache.Publish(index, entry);
 
     private ArchiveEntry DecodeEntry(int index, Action<long, byte[]> readPayload)
     {
@@ -558,14 +544,14 @@ public sealed class NpkFile : IIndexedArchiveReader
             {
                 if (record.ZipFlag.Value == CompressionType.None)
                 {
-                    entry.Data = _arcKey.Decrypt(entry.Data);
+                    entry.Data = GetEntryStream(record, _arcKey).Decrypt(entry.Data);
                 }
                 else if (record.ZipFlag.Value == CompressionType.Lz4)
                 {
                     entry.Data = DecompressEntry(entry.Data, record.ZipFlag, record.FileOriginalLength);
                 }
             }
-            catch
+            catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException))
             {
                 triedAndFailed = true;
             }
@@ -596,9 +582,26 @@ public sealed class NpkFile : IIndexedArchiveReader
         NpkPayloadProcessing.Process(entry, entry.Filename, UnwrapGamePayload);
     }
 
+    // Under _statefulDecodeGate, only each row's first ordered read advances the
+    // shared stream. Replaying a released row uses a private copy of its start.
+    private Arc4 GetEntryStream(IndexRecord record, Arc4 stream)
+    {
+        if (_entryStarts.TryGetValue(record, out var start))
+        {
+            return start.Copy();
+        }
+        _entryStarts.Add(record, stream.Copy());
+        return stream;
+    }
+
     private NpkPayloadLayer? UnwrapGamePayload(ArchiveEntry entry, string entryPath)
     {
         var configuredPath = Options.EntryPaths?.GetValueOrDefault($"0x{entry.FileSignature:x}");
+        if (_extension?.UnwrapPayload(entry.FileSignature, entryPath, entry.Data, configuredPath) is { } local)
+        {
+            return local;
+        }
+
         foreach (var extension in Extensions.Value)
         {
             if (extension.UnwrapPayload(entry.FileSignature, entryPath, entry.Data, configuredPath) is { } layer)
@@ -613,6 +616,8 @@ public sealed class NpkFile : IIndexedArchiveReader
     {
         if (!_disposed)
         {
+            _entryStarts.Clear();
+            _cache.Clear();
             _stream.Dispose();
             _disposed = true;
         }

@@ -151,7 +151,7 @@ public sealed class MeshViewer : ViewerBase
             var mesh = await Task.Run(() =>
             {
                 token.ThrowIfCancellationRequested();
-                var gameParser = gameId is null ? null : GamePlugins.Get(gameId)?.MeshParser;
+                var gameParser = gameId is null ? null : GamePlugins.Get(gameId)?.GetCapability<IMeshParser>();
                 return new MeshLoader(gameParser).LoadFromBytes(bytes);
             }, token);
             if (token.IsCancellationRequested || generation != _loadGeneration) return;

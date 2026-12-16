@@ -7,6 +7,7 @@ namespace NeoXtractor.Core.Archives;
 public readonly struct ArchiveEntryHandle
 {
     private readonly IIndexedArchiveReader _reader;
+    private readonly long _version;
 
     public ArchiveEntryHandle(IIndexedArchiveReader reader, int ordinal)
     {
@@ -14,30 +15,38 @@ public readonly struct ArchiveEntryHandle
         ArgumentOutOfRangeException.ThrowIfNegative(ordinal);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(ordinal, reader.FileCount);
         _reader = reader;
+        _version = reader.IndexVersion;
         Ordinal = ordinal;
     }
 
     internal int Ordinal { get; }
 
-    internal bool BelongsTo(IArchiveReader reader) => ReferenceEquals(_reader, reader);
+    public bool IsCurrent => _reader is not null && _version == _reader.IndexVersion;
+
+    private IIndexedArchiveReader Reader => IsCurrent
+        ? _reader
+        : throw new InvalidOperationException("The archive index changed. Reacquire the entry handle.");
+
+    internal bool BelongsTo(IArchiveReader reader) => ReferenceEquals(_reader, reader) && IsCurrent;
 
     /// <summary>Reads current metadata without decoding the payload.</summary>
-    public ArchiveEntryInfo Info => _reader.GetEntryInfo(Ordinal);
+    public ArchiveEntryInfo Info => Reader.GetEntryInfo(Ordinal);
 
-    public ArchiveEntry? FindCached() => _reader.FindEntryById(Ordinal);
+    public ArchiveEntry? FindCached() => Reader.FindEntryById(Ordinal);
 
-    public ArchiveEntry Decode() => _reader.DecodeEntry(Ordinal);
+    public ArchiveEntry Decode() => Reader.DecodeEntry(Ordinal);
 
-    public bool SupportsDirectRawRead => _reader is IRawEntrySource;
+    public bool SupportsDirectRawRead => Reader is IRawEntrySource;
 
-    public bool IsLoaded => _reader.IsEntryLoaded(Ordinal);
+    public bool IsLoaded => Reader.IsEntryLoaded(Ordinal);
 
-    public void ReleaseData() => _reader.ReleaseEntryData(Ordinal);
+    public void ReleaseData() => Reader.ReleaseEntryData(Ordinal);
 
     /// <summary>Use a direct source read when available. Container readers retain their own raw export semantics.</summary>
     public ArchiveEntry ReadForExport(bool decoded, ArchiveEntry? previous = null)
     {
-        if (!decoded && _reader is IRawEntrySource source)
+        var reader = Reader;
+        if (!decoded && reader is IRawEntrySource source)
         {
             return source.ReadRaw(Ordinal);
         }
@@ -48,7 +57,7 @@ public readonly struct ArchiveEntryHandle
             return previous;
         }
 
-        var entry = Decode();
+        var entry = reader.DecodeEntry(Ordinal);
         if (valid && previous?.Filename is { Length: > 0 } name)
         {
             entry.Filename = name;
@@ -56,16 +65,21 @@ public readonly struct ArchiveEntryHandle
         return entry;
     }
 
-    public ArchiveEntry Load() => _reader.LoadEntry(Ordinal);
+    public ArchiveEntry Load() => Reader.LoadEntry(Ordinal);
 
-    public void Publish(ArchiveEntry entry) => _reader.PublishEntry(Ordinal, entry);
+    public void Publish(ArchiveEntry entry) => Reader.PublishEntry(Ordinal, entry);
 
     /// <summary>Creates handles for readers backed by an ordered index.</summary>
     public static IEnumerable<ArchiveEntryHandle> FromIndex(IIndexedArchiveReader reader)
     {
+        var version = reader.IndexVersion;
         var count = reader.FileCount;
         for (var ordinal = 0; ordinal < count; ordinal++)
         {
+            if (version != reader.IndexVersion)
+            {
+                throw new InvalidOperationException("The archive index changed during enumeration.");
+            }
             yield return new ArchiveEntryHandle(reader, ordinal);
         }
     }

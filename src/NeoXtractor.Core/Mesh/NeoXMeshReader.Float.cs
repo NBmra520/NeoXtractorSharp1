@@ -1,15 +1,15 @@
 using System.Numerics;
 using System.Text;
-using NeoXtractor.Core.Mesh;
+using NeoXtractor.Core.Infrastructure;
 
-namespace NeoXtractor.Plugin.InflaNew.Mesh;
+namespace NeoXtractor.Core.Mesh;
 
-internal sealed partial class InflaMeshParser
+public static partial class NeoXMeshReader
 {
     private readonly record struct Group(int Vertices, int Layers, int Colors);
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    private static MeshData ReadFloatMesh(MeshBinaryReader reader, int version, bool skinned)
+    public static MeshData ReadFloatMesh(MeshBinaryReader reader, int version, bool skinned)
     {
         var wide = version == 4;
         var result = new MeshData
@@ -30,11 +30,21 @@ internal sealed partial class InflaMeshParser
 
         var start = reader.Position;
         reader.Position = (int)tagOffset;
-        var tangents = reader.ReadUInt16();
+        var tangents = version == 0 ? 0 : reader.ReadUInt16();
         var faceOffset = reader.Position + 12L * vertices * tangents;
         var attributes = groups.Sum(group => (8L * group.Layers + 4L * group.Colors) * group.Vertices);
         var skinBytes = skinned ? (wide ? 24L * vertices + 36 : 20L * vertices + 32) : 0;
-        if (tangents > 1 || faceOffset + 6L * faces + attributes + skinBytes != limit)
+        var end = faceOffset + 6L * faces + attributes + skinBytes;
+        if (version == 4 && !skinned && layers == 8 && limit - end == attributes)
+        {
+            reader.Position = (int)end;
+            while (reader.Position < limit && reader.ReadUInt8() == 0)
+            {
+                end++;
+            }
+        }
+
+        if (tangents > 1 || end != limit)
         {
             throw new InvalidDataException("Unexpected float mesh stream sizes.");
         }
@@ -122,7 +132,7 @@ internal sealed partial class InflaMeshParser
         }
     }
 
-    private static Bones ReadSkeleton(MeshBinaryReader reader, bool wide)
+    private static Bones ReadSkeleton(MeshBinaryReader reader, bool wide, bool allowMissingRoot = false)
     {
         var count = reader.ReadUInt16();
         if (count is 0 or > 20000 || count * (wide ? 98 : 97) > reader.Length - reader.Position)
@@ -172,10 +182,22 @@ internal sealed partial class InflaMeshParser
             var values = new double[16];
             for (var j = 0; j < values.Length; j++)
             {
-                values[j] = ReadFinite(reader);
+                values[j] = reader.ReadFloat();
             }
 
-            bones.Matrix.Add(new Matrix4(values));
+            if (allowMissingRoot && i == 0 && values.All(double.IsNaN))
+            {
+                Log.Warning($"Mesh bone '{bones.Names[i]}' has no finite bind matrix. Using identity.");
+                bones.Matrix.Add(Matrix4.Identity);
+            }
+            else if (values.All(double.IsFinite))
+            {
+                bones.Matrix.Add(new Matrix4(values));
+            }
+            else
+            {
+                throw new InvalidDataException("Non-finite bone matrix.");
+            }
         }
 
         if (reader.ReadUInt8() != 0)
@@ -201,6 +223,11 @@ internal sealed partial class InflaMeshParser
                 ReadIndex(reader, wide), ReadIndex(reader, wide)]);
         }
 
+        ReadWeights(reader, bones);
+    }
+
+    private static void ReadWeights(MeshBinaryReader reader, Bones bones)
+    {
         foreach (var joints in bones.Joints)
         {
             var weights = new double[4];

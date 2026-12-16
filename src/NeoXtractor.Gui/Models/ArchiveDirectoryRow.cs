@@ -35,6 +35,7 @@ public sealed class ArchiveDirectoryRow : INotifyPropertyChanged
         }
     }
     public event PropertyChangedEventHandler? PropertyChanged;
-    internal Dictionary<string, ArchiveDirectoryRow> Directories { get; } = new(StringComparer.Ordinal);
+    internal bool HasMatches { get; set; }
+    internal List<ArchiveDirectoryRow> Directories { get; } = [];
     internal List<EntryRow> Files { get; } = [];
 }

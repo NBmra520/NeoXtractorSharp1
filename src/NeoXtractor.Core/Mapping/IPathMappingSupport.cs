@@ -3,9 +3,8 @@ using NeoXtractor.Core.Archives;
 namespace NeoXtractor.Core.Mapping;
 
 /// <summary>
-/// Game-specific IDX path/Wwise mapping. Implemented by a
-/// <c>NeoXtractor.Plugin.&lt;Game&gt;</c> assembly and registered through
-/// <see cref="PathMapping.Register"/>; Core only knows this contract.
+/// Game-specific IDX path lookup. Plugins register <see cref="IGameMappingSupport"/>
+/// on their game definition to provide restoration and Wwise integration.
 /// </summary>
 /// <remarks>Plugins can use <see cref="VfsPathRestorer"/> with their own path index.</remarks>
 public interface IPathMappingSupport

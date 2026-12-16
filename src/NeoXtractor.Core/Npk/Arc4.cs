@@ -28,6 +28,15 @@ public sealed class Arc4
         }
     }
 
+    private Arc4(Arc4 source)
+    {
+        source._state.CopyTo(_state, 0);
+        _i = source._i;
+        _j = source._j;
+    }
+
+    internal Arc4 Copy() => new(this);
+
     public byte[] Decrypt(ReadOnlySpan<byte> data) => Process(data);
 
     public byte[] Encrypt(ReadOnlySpan<byte> data) => Process(data);

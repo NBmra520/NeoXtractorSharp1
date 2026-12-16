@@ -30,7 +30,17 @@ public sealed class EntryRow : INotifyPropertyChanged
     public int Row { get; init; }
     internal ArchiveEntryHandle Handle { get; init; }
 
-    public string IndexedName { get; set; } = string.Empty;
+    internal bool TreePathChanged { get; private set; } = true;
+
+    public string IndexedName
+    {
+        get;
+        set
+        {
+            TreePathChanged |= field != value;
+            field = value;
+        }
+    } = string.Empty;
     internal bool IndexedLooseFile { get; init; }
 
     public ArchiveEntry? Entry { get; set; }
@@ -38,7 +48,11 @@ public sealed class EntryRow : INotifyPropertyChanged
     public string DisplayName
     {
         get => _displayName;
-        set => SetField(ref _displayName, value);
+        set
+        {
+            TreePathChanged |= _displayName != value;
+            SetField(ref _displayName, value);
+        }
     }
 
     public string TreeName => _treeName;
@@ -46,6 +60,7 @@ public sealed class EntryRow : INotifyPropertyChanged
 
     internal void SetTreeDisplay(string name, int depth)
     {
+        TreePathChanged = false;
         SetField(ref _treeName, name, nameof(TreeName));
         SetField(ref _treeIndent, new Thickness(depth * 16, 0, 0, 0), nameof(TreeIndent));
     }

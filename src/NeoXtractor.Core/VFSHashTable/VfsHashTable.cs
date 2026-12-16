@@ -40,6 +40,29 @@ public static class VfsHashTable
     /// <param name="itemPath">Its THFB item-hash table, or the sibling .thh when omitted.</param>
     public static List<VfsHashRow> ReadRows(string tablePath, string? itemPath = null)
     {
+        var table = OpenRows(tablePath, itemPath);
+        var rows = new List<VfsHashRow>(table.Count);
+        for (var i = 0; i < table.Count; i++)
+        {
+            rows.Add(new VfsHashRow(table.Key(i), table.Item(i), Convert.ToHexStringLower(table.Md5(i))));
+        }
+        return rows;
+    }
+
+    internal readonly ref struct RowTable(ReadOnlySpan<byte> records, ReadOnlySpan<byte> keys, ReadOnlySpan<byte> items)
+    {
+        private readonly ReadOnlySpan<byte> _records = records;
+        private readonly ReadOnlySpan<byte> _keys = keys;
+        private readonly ReadOnlySpan<byte> _items = items;
+
+        public int Count => Math.Min(_records.Length / NameRecordSize, _keys.Length / HashSize);
+        public uint Key(int i) => ReadUInt32(_keys, i * HashSize);
+        public uint? Item(int i) => i < _items.Length / HashSize ? ReadUInt32(_items, i * HashSize) : null;
+        public ReadOnlySpan<byte> Md5(int i) => _records.Slice(i * NameRecordSize + 16, 16);
+    }
+
+    internal static RowTable OpenRows(string tablePath, string? itemPath = null)
+    {
         var table = File.ReadAllBytes(tablePath);
         ReadNameVectors(table, tablePath, out var records, out var keys);
 
@@ -48,15 +71,7 @@ public static class VfsHashTable
         var itemParent = ReadParent(itemTable, itemPath);
         var items = ReadVector(itemTable, FollowField(itemTable, itemParent, 0), HashSize);
 
-        var count = Math.Min(records.Length / NameRecordSize, keys.Length / HashSize);
-        var rows = new List<VfsHashRow>(count);
-        for (var i = 0; i < count; i++)
-        {
-            var offset = i * HashSize;
-            uint? item = offset < items.Length ? ReadUInt32(items, offset) : null;
-            rows.Add(new VfsHashRow(ReadUInt32(keys, offset), item, ReadMd5(records, i)));
-        }
-        return rows;
+        return new RowTable(records, keys, items);
     }
 
     private static void ReadNameVectors(ReadOnlySpan<byte> table, string path,

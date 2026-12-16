@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Infrastructure;
 using NeoXtractor.Core.Npk;
@@ -9,7 +8,7 @@ namespace NeoXtractor.Plugin.EggyParty.Patch;
 internal sealed class PatchArchive(string filePath, string archiveType, List<PatchEntry> entries) : IIndexedArchiveReader
 {
     private static readonly EggyPartyNpkExtension NpkExtension = new();
-    private readonly ConcurrentDictionary<int, ArchiveEntry> _loaded = new();
+    private readonly ArchiveEntryCache _cache = new();
 
     public string FilePath { get; } = filePath;
     public string ArchiveType { get; } = archiveType;
@@ -27,15 +26,15 @@ internal sealed class PatchArchive(string filePath, string archiveType, List<Pat
             compression.ToString(), encryption, string.Empty);
     }
 
-    public bool IsEntryLoaded(int index) => _loaded.ContainsKey(index);
+    public bool IsEntryLoaded(int index) => _cache.Find(index) is not null;
 
     public bool HasEntryData(int index) => FindEntryById(index) is { DataReleased: false };
 
-    public void ReleaseEntryData(int index) => FindEntryById(index)?.ReleaseData();
+    public void ReleaseEntryData(int index) => _cache.Release(index);
 
-    public ArchiveEntry? FindEntryById(int index) => _loaded.GetValueOrDefault(index);
+    public ArchiveEntry? FindEntryById(int index) => _cache.Find(index);
 
-    public void PublishEntry(int index, ArchiveEntry entry) => _loaded[index] = entry;
+    public void PublishEntry(int index, ArchiveEntry entry) => _cache.Publish(index, entry);
 
     public ArchiveEntry LoadEntry(int index)
     {
@@ -121,5 +120,5 @@ internal sealed class PatchArchive(string filePath, string archiveType, List<Pat
         return output.ToArray();
     }
 
-    public void Dispose() => _loaded.Clear();
+    public void Dispose() => _cache.Clear();
 }

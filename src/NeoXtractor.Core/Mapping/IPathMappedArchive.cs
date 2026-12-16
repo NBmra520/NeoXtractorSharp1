@@ -7,5 +7,6 @@ public interface IPathMappedArchive : IArchiveIndexEditor
 {
     string? IndexPath { get; }
     string? GameId { get; }
+    IGameMappingSupport? Mapping => PathMapping.ForGame(GameId);
     int ApplyPathMapping(IReadOnlyList<string>? tablePaths = null, string? pathIndexPath = null);
 }

@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Text;
+using System.Text.Unicode;
 using NeoXtractor.Core.Formats;
 using NeoXtractor.Core.Hashing;
 using NeoXtractor.Core.Mapping;
@@ -103,7 +105,7 @@ public sealed class PathHashIndex : IVfsPathIndex
         return result;
     }
 
-    private static byte[] CString(byte[] buf, int offset)
+    private static ReadOnlySpan<byte> CString(byte[] buf, int offset)
     {
         if (offset < 0 || offset >= buf.Length)
         {
@@ -114,37 +116,37 @@ public sealed class PathHashIndex : IVfsPathIndex
         {
             end = buf.Length;
         }
-        return buf[offset..end];
-    }
-
-    private static string RelOf(string path)
-    {
-        var slash = path.IndexOf('/');
-        return slash >= 0 ? path[(slash + 1)..] : path;
+        return buf.AsSpan(offset, end - offset);
     }
 
     public static uint Xxh32(byte[] data, uint seed) =>
         XxHash.Hash32(data, seed);
 
-    private byte[] Name(uint gid, uint offset)
-    {
-        var first = CString(_ebuf, (int)_ngtab[gid] + 1);
-        var prefixLen = Math.Min(first.Length, _ebuf[(int)offset]);
-        var tail = CString(_ebuf, (int)offset + 1);
-        var result = new byte[prefixLen + tail.Length];
-        Array.Copy(first, 0, result, 0, prefixLen);
-        Array.Copy(tail, 0, result, prefixLen, tail.Length);
-        return result;
-    }
-
-    private string PathOf(uint dirId, uint gid, uint offset)
+    private string? LookupPath(uint dirId, uint gid, uint offset, uint? item)
     {
         var dir = CString(_pbuf, (int)_didx[dirId]);
-        var name = Name(gid, offset);
-        var full = new byte[dir.Length + name.Length];
-        Array.Copy(dir, full, dir.Length);
-        Array.Copy(name, 0, full, dir.Length, name.Length);
-        return System.Text.Encoding.UTF8.GetString(full);
+        var first = CString(_ebuf, (int)_ngtab[gid] + 1);
+        var prefix = first[..Math.Min(first.Length, _ebuf[(int)offset])];
+        var tail = CString(_ebuf, (int)offset + 1);
+        var length = checked(dir.Length + prefix.Length + tail.Length);
+        Span<byte> path = length <= 512 ? stackalloc byte[length] : new byte[length];
+        dir.CopyTo(path);
+        prefix.CopyTo(path[dir.Length..]);
+        tail.CopyTo(path[(dir.Length + prefix.Length)..]);
+
+        if (item is { } expected)
+        {
+            var relative = path[(path.IndexOf((byte)'/') + 1)..];
+            // Preserve the decoder's replacement characters for malformed UTF-8.
+            var actual = Utf8.IsValid(relative)
+                ? XxHash.Hash32(relative, SeedItem)
+                : XxHash.Hash32(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(relative)), SeedItem);
+            if (actual != expected)
+            {
+                return null;
+            }
+        }
+        return Encoding.UTF8.GetString(path);
     }
 
     private uint OverflowGid(int index)
@@ -176,13 +178,9 @@ public sealed class PathHashIndex : IVfsPathIndex
         var bucket = g % BucketCount;
         var slot = (g % M + _dtab[bucket] * (f % M) % M) % M;
         var offset = _slotRec[slot];
-        if (offset != Empty)
+        if (offset != Empty && LookupPath(_slotDir[slot], _slotGid[slot], offset, item) is { } match)
         {
-            var path = PathOf(_slotDir[slot], _slotGid[slot], offset);
-            if (item is null || XxHash.Hash32(System.Text.Encoding.UTF8.GetBytes(RelOf(path)), SeedItem) == item)
-            {
-                return path;
-            }
+            return match;
         }
 
         int low = 0, high = (int)OverflowCount;
@@ -200,8 +198,7 @@ public sealed class PathHashIndex : IVfsPathIndex
         }
         while (low < OverflowCount && _ovfKey[low] == key)
         {
-            var path = PathOf(_ovfDir[low], OverflowGid(low), _ovfOff[low]);
-            if (item is null || XxHash.Hash32(System.Text.Encoding.UTF8.GetBytes(RelOf(path)), SeedItem) == item)
+            if (LookupPath(_ovfDir[low], OverflowGid(low), _ovfOff[low], item) is { } path)
             {
                 return path;
             }

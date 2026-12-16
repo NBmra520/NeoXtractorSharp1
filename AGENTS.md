@@ -56,7 +56,7 @@ The GUI uses Avalonia, with OpenGL and LibVLC in the viewer stack.
 | `src/NeoXtractor.Cli` | Command-line startup, arguments, command dispatch, and batch workflows | Core |
 | `src/NeoXtractor.Gui` | Desktop startup, archive sessions, settings, themes, and resource viewers | Core, Gui.Abstractions |
 | `src/NeoXtractor.Gui.Abstractions` | `IGameUiExtension` and desktop-facing contracts | Core, with Avalonia as a package dependency |
-| `src/NeoXtractor.Plugin/{EggyParty,Generic,Hpma,IdentityV,InflaNew,LifeAfter,OmyOmrc,Smc,Wj}` | Nine headless game plugins: game definitions, config defaults, and supported game-specific extensions | Core, inherited from the plugin build props |
+| `src/NeoXtractor.Plugin/{EggyParty,Generic,Hpma,IdentityV,InflaNew,LifeAfter,OmyOmrc,Smc,Stzb,Wj}` | Ten headless game plugins: game definitions, config defaults, and supported game-specific extensions | Core, inherited from the plugin build props |
 | `src/NeoXtractor.Plugin/IdentityV.Ui` | Identity V desktop extension and path-mapping UI | IdentityV, Gui.Abstractions, and the inherited Core reference |
 
 Both hosts use `ReferenceOutputAssembly=false` for build-order
@@ -193,7 +193,7 @@ smallest useful extraction within the current solution.
   there.
 - `Hashing/` contains reusable hash algorithms; it does not own
   path-recovery workflows.
-- `Mapping/` in Core owns cross-game contracts, the registry, and the
+- `Mapping/` in Core owns cross-game contracts, mapping selection, and the
   NXTR binary codec. Keep game-specific hash lookup in headless plugins
   and desktop mapping dialogs in the associated UI companion.
 - `Formats/` owns format-processor contracts, registration, and plugin
@@ -203,12 +203,15 @@ smallest useful extraction within the current solution.
   and cryptography in the plugin.
 - Core owns the shared mesh model, generic parser and mesh converters.
   Put game-specific mesh parsers in the corresponding plugin and expose them
-  through `GamePlugin.MeshParser` (`IMeshParser`). The GUI uses the game chosen
+  through `RegisterCapability<IMeshParser>`. The GUI uses the game chosen
   when opening the archive. The CLI accepts `mesh <file> --game <id>`.
   Pass only that game's parser to `MeshLoader`. It tries the selected parser
   once, then the generic parser if needed. With no game-specific parser,
   it uses only the generic parser.
 - Use `INpkExtension` for game-specific NPK indexes, path lookup, and wrappers.
+  Register an `INpkExtensionFactory` for a selected profile that needs
+  per-archive state, such as the STZB resource manifest. Final decoded
+  views retain their source and skip further probing.
   Core owns bounds checks and the shared wrapper loop in `PayloadPipeline`.
   After NONE, try WPK containers before common compression layers.
   NPK game wrappers run after those layers. Restart after each successful
@@ -260,14 +263,20 @@ smallest useful extraction within the current solution.
   plugin's `GamePlugin` implementation. New behavior belongs in a
   headless game plugin if both hosts can use it. Keep `GameId`
   stable because selection, saved config, mapping, and desktop extension
-  lookup rely on it. Use `Initialize` for game-specific mapping
-  registration. `PathMapping.Resolve` uses the matching game
-  ID or the first registered mapping as fallback. Check both paths.
-- Register shared services with `RegisterCapability<T>` during construction
-  or `Initialize`. Discovery publishes successfully initialized plugins
-  with registration closed. `GetCapability<T>` checks the registered contract
-  first, then the plugin's own interfaces. Existing virtual properties remain
-  available for plugins that override them.
+  lookup rely on it. Register `IGameMappingSupport` on the game plugin.
+  Use the open archive's `Mapping` for restoration, VFS lookup and Wwise.
+  `PathMapping.ForGame` uses the default only when the game ID is absent.
+  An explicit game without mapping support returns no mapping.
+- Register every service with `RegisterCapability<T>` during construction
+  or `Initialize`. Use the exact interface consumed by the host. A plugin
+  implementing a service directly must register `this` under that interface.
+  Register CLI commands together as `IReadOnlyList<IGameCommand>`.
+  A configuration-only profile needs no services.
+- Discovery closes registration before publishing each initialized plugin.
+  Use `GetCapability<T>()` on the selected plugin. Use
+  `GamePlugins.Capabilities<T>()` for operations spanning installed games.
+  Rebuild external plugins with the current Core after migrating virtual
+  service properties and global mapping registrations.
 - For a content-specific transformation, use the `FormatProcessor`
   pipeline and keep format parsing in its owning domain. External
   processors are discovered separately, including
@@ -393,8 +402,13 @@ following as important architectural constraints:
    Enumerate entries through `IArchiveReader.EnumerateEntries()` in hosts
    that read metadata, preview, or export. Keep handles with their owning
    reader and rebuild desktop rows when an index is replaced. Use
-   `IArchiveIndexEditor` for positional index editing.
-2. `LoadEntry` decodes and publishes to the reader cache.
+   `IArchiveIndexEditor` for positional index editing. Replacing an index
+   requires exclusive access. Advance `IndexVersion` after a successful
+   replacement, including when the row count stays the same. Renaming a
+   row preserves the version. A stale handle must never access a reused slot.
+2. Each reader owns an `ArchiveEntryCache`. Its lock protects publication
+   and lookup. Callers must still coordinate mutations of published entries.
+   `LoadEntry` loads and publishes to the reader cache.
    `DecodeEntry` returns an `ArchiveEntry` without publishing it.
    Keep format-specific offsets, flags, and wrapper state in the reader
    or its decode routine. Retain the unprocessed payload alongside the
@@ -408,15 +422,21 @@ following as important architectural constraints:
    parallel path may finish entries out of order. The serial fallback
    follows the supplied index order. Check `CanDecodeConcurrently`;
    NPK `HashMode == 3` uses stateful ARC4 and requires indices in
-   archive order. Avoid reading another entry while a stateful read is
-   active. Use explicit-offset reads in parallel readers so that threads
+   archive order on first access. A previously visited uncompressed row
+   uses a private copy of its saved stream position on replay. Verify both
+   out-of-order reloads and reloads interleaved with a first scan.
+   Avoid reading another entry while a stateful read is active.
+   Use explicit-offset reads in parallel readers so that threads
    cannot interfere through `Stream.Position`.
 4. Use `ReleaseEntryData` for evicting payloads and check
    `DataReleased` before reloading. Preserve metadata, path labels,
    and error state independently of payload bytes. Synthetic Wwise media
    may have no backing archive offsets. Keep its payload available until
    the session can dispose it. Complete consumers before releasing or
-   mutating the bytes they use.
+   mutating the bytes they use. `ArchivePayload` holds source and decoded
+   arrays together. A released payload differs from a loaded empty array.
+   Use `WithoutPayload()` to replace a cache item when an existing viewer
+   could still be using its bytes.
 5. Distinguish missing files, read failures, truncation, and unsupported
    formats. Check entry flags and WPK `load_error` metadata when
    counting successes or exporting. A returned object can represent a
@@ -437,9 +457,19 @@ following as important architectural constraints:
   content filter requires. Preserve the full archive-order scan for
   readers requiring ordered decoding. Preview and export read other
   payloads on demand.
+- Use `ParallelEntryLoader.Scan` for the desktop list. Reloadable readers
+  implementing `IArchiveEntryScanner` may publish texture metadata with
+  `DataReleased` already set. Keep `Load` for callers that need the bytes
+  during publication. Never expose a rented buffer to the cache or a viewer.
+  The WPK scan still decompresses DTSZ frames and uses normal decoding when
+  external processors are active. Only untyped loose files without a
+  decoder can use the ASTC/PVR header probe.
 - `ArchiveScan` requests `Math.Clamp(Environment.ProcessorCount - 1, 1, 8)`
   workers. The loader limits effective concurrency to the pending work
-  and reader capability. Record classification and Biped Head matches
+  and reader capability. `ArchiveWorkBudget` groups parallel scans and
+  exports into estimated 256 MiB batches. A larger entry runs alone.
+  Keep payloads when the reader cannot reload previously visited rows.
+  Record classification and Biped Head matches
   before releasing scan payloads. Inspect deferred candidates for these
   filters in the archive session on a background thread.
 - The desktop's `ArchiveSession` owns the reader and runs background
@@ -451,6 +481,11 @@ following as important architectural constraints:
   The session stops queued work and waits for an active operation before
   closing the reader. Keep initial scans and mapping updates exclusive
   with the other archive operations.
+- `ArchivePreviewCache` retains up to 256 reloadable previews per session
+  with a 128 MiB buffer budget. Count aliased buffers once. A single
+  oversized preview may remain until another preview replaces it.
+  Synthetic media, open viewers and non-repeatable data have separate
+  lifetimes. Flush previews before a mapping dialog changes the index.
 - When enabled for a Wwise archive, mapping and bank expansion occur
   after the scan. Rebuild the row model when that step adds synthetic
   entries. Keep viewer and export naming consistent with restored paths.

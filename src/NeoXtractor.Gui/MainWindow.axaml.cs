@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private readonly ThemeManager _theme = null!;
     private readonly ArchiveListViewModel _entries = new();
     private readonly ViewerWindows _viewerWindows = new();
+    private readonly MenuItem _pathMappingMenu = new() { IsEnabled = false, IsVisible = false };
     private bool _updatingTree;
     private ArchiveSession? _session;
     private Task _archiveOperation = Task.CompletedTask;
@@ -48,7 +49,6 @@ public partial class MainWindow : Window
         !_archiveOperation.IsCompleted || !_archiveUnloadTask.IsCompleted;
 
     private GameConfig? _config;
-    private IWwiseMapping? _wwiseIndex;
     private bool _loading;
     private CancellationTokenSource? _loadCancellation;
     private readonly ArchiveExportController _export = new();
@@ -57,7 +57,6 @@ public partial class MainWindow : Window
     private readonly ArchiveExportProgress _exportProgress;
     private EntryRow? _currentRow;
     private readonly ArchivePreviewController _previewLoader;
-    private HashSet<ArchiveEntry> _bipedHeadEntries = new(ReferenceEqualityComparer.Instance);
 
     public MainWindow()
     {
@@ -128,15 +127,7 @@ public partial class MainWindow : Window
             ToolsMenu.Items.Add(item);
         }
         ToolsMenu.Items.Add(new Separator());
-        // Hidden until a config whose game plugin provides the dialog is
-        // selected; the GUI itself has no built-in path mapping UI.
-        var id5 = new MenuItem
-        {
-            Header = "Path Mapping...",
-            IsEnabled = false,
-            IsVisible = false,
-        };
-        id5.Click += async (_, _) =>
+        _pathMappingMenu.Click += async (_, _) =>
         {
             if (IsArchiveBusy)
             {
@@ -145,14 +136,14 @@ public partial class MainWindow : Window
 
             try
             {
-                await (_archiveOperation = OpenId5WindowAsync());
+                await (_archiveOperation = OpenPathMappingAsync());
             }
             catch (Exception exception)
             {
                 Log.Error($"Path mapping failed: {exception.Message}");
                 if (!_closingRequested)
                 {
-                    await WindowDialogs.ShowMessageAsync(this, "ID5 Path Mapping", exception.Message, okOnly: true);
+                    await WindowDialogs.ShowMessageAsync(this, "Path Mapping", exception.Message, okOnly: true);
                 }
             }
             if (!_closingRequested)
@@ -160,7 +151,7 @@ public partial class MainWindow : Window
                 RefreshVisibleRows();
             }
         };
-        ToolsMenu.Items.Add(id5);
+        ToolsMenu.Items.Add(_pathMappingMenu);
     }
 
     private void RefreshConfigList()
@@ -210,20 +201,16 @@ public partial class MainWindow : Window
         OpenArchiveLabel.Text = folder ? "Open Folder" : "Open";
         ToolTip.SetTip(OpenArchiveButton, folder ? "Open a resource folder (Ctrl+O)" : "Open an archive or media file (Ctrl+O)");
 
-        if (ToolsMenu.Items.Count == 0 || ToolsMenu.Items[^1] is not MenuItem id5)
-        {
-            return;
-        }
-
-        var ui = GameUiExtensions.Find(_config?.GameId) as IGamePathMappingUiExtension;
-        var available = ui is not null && _config?.WwiseEventMap == true;
-        id5.IsVisible = available;
-        id5.IsEnabled = available;
-        if (ui is not null)
-        {
-            id5.Header = ui.PathMappingMenuTitle;
-        }
+        var ui = MappingUi;
+        _pathMappingMenu.IsVisible = ui is not null;
+        _pathMappingMenu.IsEnabled = ui is not null;
+        _pathMappingMenu.Header = ui?.PathMappingMenuTitle;
     }
+
+    private IGamePathMappingUiExtension? MappingUi =>
+        _config is { WwiseEventMap: true, GameId: { Length: > 0 } id } && PathMapping.ForGame(id) is not null
+            ? GameUiExtensions.Find(id) as IGamePathMappingUiExtension
+            : null;
 
     private async void OnConfigChanged(object? sender, SelectionChangedEventArgs e)
     {
@@ -417,76 +404,39 @@ public partial class MainWindow : Window
 
         try
         {
-            var wwise = _config?.WwiseEventMap == true;
-            var gameId = _config?.GameId;
-            var reader = await Task.Run(() => ArchiveFactory.Open(
-                path,
-                _config?.CreateNpkReadOptions(),
-                new WpkOpenOptions
-                {
-                    MergeCounterpart = wwise,
-                    // Always name the rows on open: the initial scan only decodes
-                    // entries whose name has no extension, and hash-named rows
-                    // would otherwise force a full decode of a 200k-row package.
-                    RestorePaths = true,
-                    GameId = gameId,
-                }), cancellation.Token);
-
-            _session = new ArchiveSession(reader, gameId);
+            var session = await ArchiveSession.OpenAsync(path, _config, cancellation.Token);
+            _session = session;
             cancellation.Token.ThrowIfCancellationRequested();
-            Preview.SetArchive(reader, gameId);
-
-            _entries.SetEntries(reader, _config);
+            Preview.SetArchive(session.Reader, session.GameId);
+            _entries.SetEntries(session.Reader, _config);
             RefreshVisibleRows();
 
-            var expandWwise = wwise && IsWwiseArchive(path) && reader is IPathMappedArchive;
-            var mustDecodeInOrder = !reader.CanDecodeConcurrently;
-            var scanRows = _entries.Rows
-                .Where(row => mustDecodeInOrder ||
-                    ArchiveScan.NeedsInitialScan(row.DisplayName, row.IndexedName, expandWwise) ||
-                    _entries.NeedsContentToFilter(row))
-                .Select(row => row.Row)
-                .ToArray();
+            var expandWwise = _config?.WwiseEventMap == true && ArchiveScan.IsWwiseArchive(path) &&
+                session.Reader is IPathMappedArchive { Mapping: not null };
+            var scanRows = ArchiveScan.Plan(session.Reader, _entries, expandWwise);
             LoadingProgressBar.IsIndeterminate = false;
             LoadingProgressBar.Maximum = Math.Max(1, scanRows.Length);
             var total = scanRows.Length;
             if (total > 0)
             {
                 LoadProgressText.Text = $"Scanning entries · 0 / {total:N0}";
-                _bipedHeadEntries = await Task.Run(
-                    () => ArchiveScan.LoadEntries(reader, scanRows, cancellation.Token, done =>
+                await ArchiveScan.ScanAsync(session, scanRows, cancellation.Token, done =>
+                    Dispatcher.UIThread.Post(() =>
                     {
-                        Dispatcher.UIThread.Post(() =>
+                        if (ReferenceEquals(_loadCancellation, cancellation) && !cancellation.IsCancellationRequested)
                         {
-                            if (ReferenceEquals(_loadCancellation, cancellation) &&
-                                !cancellation.IsCancellationRequested)
-                            {
-                                LoadingProgressBar.Value = done;
-                                LoadProgressText.Text = $"Scanning entries · {done:N0} / {total:N0}";
-                            }
-                        });
-                    }),
-                    cancellation.Token);
-                cancellation.Token.ThrowIfCancellationRequested();
+                            LoadingProgressBar.Value = done;
+                            LoadProgressText.Text = $"Scanning entries · {done:N0} / {total:N0}";
+                        }
+                    }));
             }
 
-            if (expandWwise && reader is IPathMappedArchive idxFile)
+            if (expandWwise)
             {
                 LoadProgressText.Text = "Restoring audio paths…";
-                var dedupeMedia = _settings.Get("audio.wwise_dedupe_media", true);
-                _wwiseIndex = await Task.Run(
-                    () => ArchiveScan.LoadWwiseMapping(idxFile, path, dedupeMedia, cancellation.Token),
-                    cancellation.Token);
+                session.WwiseIndex = await ArchiveScan.LoadWwiseMappingAsync(session, path,
+                    _settings.Get("audio.wwise_dedupe_media", true), cancellation.Token);
                 cancellation.Token.ThrowIfCancellationRequested();
-                // Bank payloads and the media they inline are no longer needed
-                // once the labels are applied; viewers reload on demand.
-                foreach (var handle in idxFile.EnumerateEntries())
-                {
-                    if (handle.FindCached() is { DataReleased: false, IsSynthetic: false })
-                    {
-                        handle.ReleaseData();
-                    }
-                }
                 RebuildRows();
             }
             else
@@ -535,32 +485,16 @@ public partial class MainWindow : Window
 
     private void UpdateRowAfterLoad(int index)
     {
-        if (CurrentArchive is not null)
+        if (_session is { } session)
         {
-            _entries.ApplyCachedEntry(index, _config, _wwiseIndex);
+            _entries.ApplyCachedEntry(index, _config, session.WwiseIndex);
         }
     }
 
     private Task<ArchiveEntry?> EnsureRowDataAsync(EntryRow? row) => _previewLoader.LoadAsync(_session, row);
 
-    private void ApplyReloadedEntry(EntryRow row, ArchiveEntry entry, bool hasBipedHead)
+    private void ApplyReloadedEntry(EntryRow row, bool hasBipedHead)
     {
-        var previous = row.Entry;
-        var wasUnavailable = previous?.GetLoadError() is not null;
-        if (previous is not null)
-        {
-            if (!wasUnavailable && entry.GetLoadError() is null && !string.IsNullOrEmpty(previous.Filename))
-            {
-                entry.Filename = previous.Filename;
-            }
-
-            _bipedHeadEntries.Remove(previous);
-        }
-        if (hasBipedHead)
-        {
-            _bipedHeadEntries.Add(entry);
-        }
-
         var previousName = row.DisplayName;
         UpdateRowAfterLoad(row.Row);
         if (!string.Equals(previousName, row.DisplayName, StringComparison.Ordinal) || !_entries.MatchesCurrentFilter(row, hasBipedHead))
@@ -583,17 +517,11 @@ public partial class MainWindow : Window
         RefreshVisibleRows();
     }
 
-    private static bool IsWwiseArchive(string? path) =>
-        string.Equals(
-            Path.GetFileNameWithoutExtension(path ?? string.Empty),
-            "wwise",
-            StringComparison.OrdinalIgnoreCase);
-
     private async void OnFiltersChanged()
     {
         _filterVersion++;
         RefreshVisibleRows();
-        if (IsArchiveBusy || _session is not { } session)
+        if (IsArchiveBusy || !_entries.RequiresContent || _session is not { } session)
         {
             return;
         }
@@ -620,7 +548,7 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                _bipedHeadEntries.UnionWith(matches);
+                session.BipedHeadEntries.UnionWith(matches);
                 foreach (var index in indices)
                 {
                     UpdateRowAfterLoad(index);
@@ -642,15 +570,15 @@ public partial class MainWindow : Window
                 if (_listLocked)
                 {
                     SetListLocked(false);
+                    RefreshVisibleRows();
                 }
-                RefreshVisibleRows();
             }
         }
     }
 
     private void RefreshVisibleRows()
     {
-        _entries.Refresh(_bipedHeadEntries);
+        _entries.Refresh(_session?.BipedHeadEntries);
         UpdateTreeProjection();
     }
 
@@ -659,7 +587,7 @@ public partial class MainWindow : Window
         var previousPrimary = NpkFileListBox.SelectedItem;
         var selected = NpkFileListBox.SelectedItems?.Cast<object>().ToArray() ?? [];
         var rows = _entries.VisibleItems();
-        var visible = new HashSet<object>(rows);
+        ICollection<object> visible = selected.Length > 1 ? new HashSet<object>(rows) : rows;
         _updatingTree = true;
         try
         {
@@ -1089,7 +1017,6 @@ public partial class MainWindow : Window
         var session = _session;
         _session = null;
         _previewLoader.Cancel();
-        _bipedHeadEntries.Clear();
 
         _viewerWindows.CloseAll();
 
@@ -1099,7 +1026,6 @@ public partial class MainWindow : Window
         NpkFileListBox.ItemsSource = Array.Empty<object>();
         UpdateEntryCount();
         _currentRow = null;
-        _wwiseIndex = null;
         Title = "NeoXtractor";
         ArchiveNameText.Text = "No archive open";
         ToolTip.SetTip(ArchiveNameText, null);
@@ -1204,60 +1130,58 @@ public partial class MainWindow : Window
         new AboutWindow().ShowDialog(this);
     }
 
-    private async Task OpenId5WindowAsync()
+    private async Task OpenPathMappingAsync()
     {
-        if (_config?.WwiseEventMap != true)
+        if (MappingUi is not { } ui)
         {
-            await WindowDialogs.ShowMessageAsync(this, "ID5 Path Mapping",
-                "This feature is only available for Identity V configs "
-                + "(wwise_event_map enabled).", okOnly: true);
             return;
         }
-        // Mirrors the Qt dialog: without an IDX package there is nothing to map,
-        // and the event-hash row (with its .bin picker) would stay hidden because
-        // the window only treats wwise.idx as Wwise-scoped.
         if (_session is not { Reader: IPathMappedArchive idxFile } session || string.IsNullOrEmpty(idxFile.IndexPath))
         {
-            await WindowDialogs.ShowMessageAsync(this, "ID5 Path Mapping",
-                "Open an IDX package first.", okOnly: true);
+            await WindowDialogs.ShowMessageAsync(this, "Path Mapping", "Open an IDX package first.", okOnly: true);
             return;
         }
-        if (GameUiExtensions.Find(_config?.GameId) is not IGamePathMappingUiExtension ui)
+        if (!string.Equals(session.GameId, ui.GameId, StringComparison.OrdinalIgnoreCase) || idxFile.Mapping is null)
         {
-            await WindowDialogs.ShowMessageAsync(this, "ID5 Path Mapping",
-                "This game does not provide a path mapping dialog.", okOnly: true);
             return;
         }
 
-        // The plugin updates the index in place. Finish queued reads before handing it the reader.
+        _previewLoader.Cancel();
         await session.RunAsync(static (_, _) => true);
-        if (_closingRequested)
+        if (_closingRequested || !ReferenceEquals(_session, session))
         {
             return;
         }
 
-        if (await ui.ShowPathMappingDialogAsync(this, idxFile, _wwiseIndex) is { } mapping)
+        session.ReleasePreviews();
+        try
         {
-            _wwiseIndex = mapping;
-        }
-        if (CurrentArchive is IPathMappedArchive idx && _wwiseIndex is { } wwiseIndex)
-        {
-            var dedupeMedia = _settings.Get("audio.wwise_dedupe_media", true);
-            var isWwise = IsWwiseArchive(idx.IndexPath);
-            await Task.Run(() =>
+            if (await ui.ShowPathMappingDialogAsync(this, idxFile, session.WwiseIndex) is { } mapping)
             {
-                // Only `wwise.idx` is expanded into individual media; other
-                // packages just get their restored paths labelled.
-                if (isWwise)
+                session.WwiseIndex = mapping;
+            }
+            if (session.WwiseIndex is { } wwiseIndex)
+            {
+                var dedupeMedia = _settings.Get("audio.wwise_dedupe_media", true);
+                await session.RunAsync((_, token) =>
                 {
-                    wwiseIndex.ExpandBanks(idx, dedupeMedia);
-                }
-                wwiseIndex.ApplyBankLabels(idx);
-            });
+                    if (ArchiveScan.IsWwiseArchive(idxFile.IndexPath))
+                    {
+                        wwiseIndex.ExpandBanks(idxFile, dedupeMedia);
+                    }
+                    token.ThrowIfCancellationRequested();
+                    wwiseIndex.ApplyBankLabels(idxFile);
+                    return true;
+                });
+            }
         }
-
-        // Path restoration for non-Wwise packages rewrites the index names in
-        // place, so the list must be rebuilt even when no Wwise index exists.
-        RebuildRows();
+        finally
+        {
+            // A plugin can replace the index before failing to apply labels.
+            if (!_closingRequested && ReferenceEquals(_session, session))
+            {
+                RebuildRows();
+            }
+        }
     }
 }

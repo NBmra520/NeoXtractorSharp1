@@ -87,10 +87,12 @@ neoxtractor-cli selftest --vectors vectors.json
 | `--config <json>` | ゲーム設定 JSON（XOR/AES キー、名前マップ） |
 | `--xor-key <uint>` | BASIC_XOR の復号キーを上書きする |
 | `--filter <glob>` | ファイル名でエントリを絞り込む |
-| `--raw` | デコード後の内容ではなく元のバイト列を書き出す |
+| `--raw` | 形式変換前のデータを書き出します。コンテナの復号や展開はすでに完了している場合があります。 |
 | `--merge-counterpart` | 本体 / ホットアップデートの対応する IDX を重ねる（WPK のみ） |
 | `--restore-paths` | THFB + `path_index.bin` から元の VFS パスを復元する（WPK のみ） |
 | `--log-level <level>` | `Debug` / `Info` / `Warning` / `Error` / `Critical` |
+
+一括書き出しで出力先が重複すると、書き出し順で最後のファイルが元の名前を保持します。それ以前のファイルには `skybox~76.mtl` のように番号が付きます。指定された出力先の既存ファイルは上書きされる場合があります。自動で付ける名前は既存のパスを避けます。
 
 ### 対応ゲーム
 
@@ -100,13 +102,22 @@ neoxtractor-cli selftest --vectors vectors.json
 | `eggyparty` | EggyParty（エッグパーティ） | `EggyParty` |
 | `hpma` | Harry Potter: Magic Awakened | `Hpma` |
 | `lifeafter` | LifeAfter（明日之后） | `LifeAfter` |
-| `infla_new` | Infinite Lagrange - New（果てなきラグランジュ） | `InflaNew` |
+| `infla_new` | Infinite Lagrange - モバイル（果てなきラグランジュ） | `InflaNew` |
+| `infla_pc` | Infinite Lagrange - PC（果てなきラグランジュ） | `InflaNew` |
+| `infla_res` | Infinite Lagrange - Res（果てなきラグランジュ） | `InflaNew` |
 | `omy_omrc` | Onmyoji（陰陽師） | `OmyOmrc` |
 | `smc` | Super Mecha Champions（機動都市アルファ） | `Smc` |
+| `stzb` | Infinite Borders | `Stzb` |
 | `wj` | Westward Journey（西遊記） | `Wj` |
 | `generic` | 汎用フォールバック | `Generic` |
 
+`--game stzb` で NPK を開けます。ゲームのアセンブリは `assembly.npk`、ランタイムは `runtime.npk` にあります。NPK と同じディレクトリに `res/_all_res_file.bin` または `_all_res_file.bin` を置くと既知のパスを復元できます。`--raw` は NPK 展開直後の DLL を保持します。モデルの変換には `mesh model.mesh --game stzb --format gltf` を使用します。
+
+`Infinite Borders - Res`（CLI: `--game stzb_res`）を選択し、Open から RES リソースフォルダーを開きます。単独の DLL や APK は開けません。Raw エクスポートは元のバイト列を保持します。 通常のエクスポートでは元の形式を先に確認し、既知の XOR を試した結果が対応形式の検証に通った場合だけデコードします。判定できないファイルは変更しません。
+
 `info`、`list`、`extract` でフォルダーを開けます。デコーダーがない場合は元のデータを保持します。`infla_new` は単一ファイルにも対応し、既存の `infla_res` も利用できます。`--raw` で元のデータを出力します。
+
+ゲームプラグインはコンストラクターまたは `Initialize` で `RegisterCapability<T>` を使って各機能を登録します。プラグイン自身が `IFolderArchiveProvider` を実装する場合も `RegisterCapability<IFolderArchiveProvider>(this)` を呼び出します。CLI コマンドは `IReadOnlyList<IGameCommand>`、パスの対応付けは `IGameMappingSupport` として登録します。旧プラグインは仮想プロパティとグローバル登録を移行し、現在の Core で再ビルドしてください。
 
 ## 開発
 

@@ -115,7 +115,7 @@ internal static class MeshCommand
 
         var plugin = GamePlugins.Get(gameId)
             ?? throw new ArgumentException($"unknown game plugin: {gameId}");
-        return new MeshLoader(plugin.MeshParser);
+        return new MeshLoader(plugin.GetCapability<IMeshParser>());
     }
 
     private static string ParseActual(MeshLoader loader, byte[] input)
@@ -133,9 +133,9 @@ internal static class MeshCommand
 
     private static string RunPluginLayout(JsonElement item)
     {
-        foreach (var plugin in GamePlugins.Installed)
+        foreach (var selfTest in GamePlugins.Capabilities<IGameSelfTest>())
         {
-            if (plugin.SelfTest is { } selfTest && selfTest.TryRun("layout", item, out var result))
+            if (selfTest.TryRun("layout", item, out var result))
             {
                 return result;
             }

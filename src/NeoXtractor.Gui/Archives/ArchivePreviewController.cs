@@ -8,7 +8,7 @@ namespace NeoXtractor.Gui.Archives;
 /// <summary>Owns selection cancellation on the UI thread. Explicit viewer loads are independent.</summary>
 internal sealed class ArchivePreviewController(
     Func<ArchiveSession, EntryRow, bool> isCurrent,
-    Action<EntryRow, ArchiveEntry, bool> apply)
+    Action<EntryRow, bool> apply)
 {
     private CancellationTokenSource? _pending;
 
@@ -50,7 +50,7 @@ internal sealed class ArchivePreviewController(
         }
         if (row.Entry is { DataReleased: false } loaded && loaded.GetLoadError() is null)
         {
-            return loaded;
+            return session.RememberPreview(row, loaded);
         }
 
         var handle = row.Handle;
@@ -68,14 +68,34 @@ internal sealed class ArchivePreviewController(
             }
             if (row.Entry is { DataReleased: false } current && current.GetLoadError() is null)
             {
-                return current;
+                return session.RememberPreview(row, current);
             }
 
+            var loadedSuccessfully = entry.GetLoadError() is null;
+            if (!loadedSuccessfully && session.Reader.CanReloadEntries)
+            {
+                entry = entry.WithoutPayload();
+            }
+            if (row.Entry is { } previous)
+            {
+                if (loadedSuccessfully && previous.GetLoadError() is null && previous.Filename.Length > 0)
+                {
+                    entry.Filename = previous.Filename;
+                }
+                session.BipedHeadEntries.Remove(previous);
+            }
+            if (hasBipedHead)
+            {
+                session.BipedHeadEntries.Add(entry);
+            }
             handle.Publish(entry);
-            apply(row, entry, hasBipedHead);
-            return entry.GetLoadError() is null ? entry : null;
+            row.Entry = entry;
+            apply(row, hasBipedHead);
+            return loadedSuccessfully && isCurrent(session, row)
+                ? session.RememberPreview(row, entry)
+                : null;
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             if (!cancellationToken.IsCancellationRequested && isCurrent(session, row))
             {

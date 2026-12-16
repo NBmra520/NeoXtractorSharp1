@@ -29,8 +29,8 @@ public static class NpkUtil
 
     public static string GetFilenameInConfig(GameConfig? config, ArchiveEntryInfo index, ArchiveEntry? entry = null)
     {
-        var signatureKey = $"0x{index.Signature:x}";
-        if (config is not null && config.EntrySignatureNameMap.TryGetValue(signatureKey, out var baseName))
+        if (config?.EntrySignatureNameMap is { Count: > 0 } names &&
+            names.TryGetValue($"0x{index.Signature:x}", out var baseName))
         {
             return entry is null ? baseName : $"{baseName}.{entry.Extension}";
         }

@@ -51,7 +51,7 @@ public sealed record GameConfig
         }
 
         var plugin = GamePlugins.Get(EntryPathList.GameId);
-        var index = plugin?.NpkExtension?.BuildEntryPathIndex(EntryPathList.Paths)
+        var index = plugin?.GetCapability<Npk.INpkExtension>()?.BuildEntryPathIndex(EntryPathList.Paths)
             ?? throw new InvalidDataException($"Game plugin '{EntryPathList.GameId}' cannot index NPK paths.");
         if (explicitPaths is null || explicitPaths.Count == 0)
         {

@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using NeoXtractor.Core.Infrastructure;
 using NeoXtractor.Core.VFSHashTable;
 using NeoXtractor.Core.Archives;
@@ -13,26 +15,27 @@ public static class VfsPathRestorer
     /// </summary>
     public static int Restore(IArchiveIndexEditor archive, IEnumerable<string> tablePaths, IVfsPathIndex index)
     {
-        // A THFB table covers the whole game, while one package uses a slice of
-        // it. Only rows whose MD5 is actually present can rename anything, so the
-        // index lookup (UTF8 encoding plus two hashes per row) runs on that slice.
-        var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Keep MD5s binary while joining the archive to the larger THFB tables.
+        var paths = new Dictionary<UInt128, string?>(archive.FileCount);
+        var hashes = new List<(int Row, UInt128 Hash)>(archive.FileCount);
+        Span<byte> bytes = stackalloc byte[16];
         for (var row = 0; row < archive.FileCount; row++)
         {
             var hash = archive.GetEntryInfo(row).IndexHash;
-            if (!string.IsNullOrEmpty(hash))
+            if (hash is { Length: 32 } && Convert.FromHexString(hash, bytes, out _, out _) == OperationStatus.Done)
             {
-                wanted.Add(hash);
+                var id = BinaryPrimitives.ReadUInt128LittleEndian(bytes);
+                paths.TryAdd(id, null);
+                hashes.Add((row, id));
             }
         }
 
-        var byMd5 = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var tablePath in tablePaths)
         {
-            List<VfsHashRow> rows;
+            VfsHashTable.RowTable rows;
             try
             {
-                rows = VfsHashTable.ReadRows(tablePath);
+                rows = VfsHashTable.OpenRows(tablePath);
             }
             catch (Exception exception) when (
                 exception is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -42,15 +45,12 @@ public static class VfsPathRestorer
             }
 
             var found = 0;
-            foreach (var (key, item, md5) in rows)
+            for (var i = 0; i < rows.Count; i++)
             {
-                if (!wanted.Contains(md5))
+                var id = BinaryPrimitives.ReadUInt128LittleEndian(rows.Md5(i));
+                if (paths.ContainsKey(id) && rows.Item(i) is { } item && index.Lookup(rows.Key(i), item) is { } path)
                 {
-                    continue;
-                }
-                if (item is not null && index.Lookup(key, item) is { } path)
-                {
-                    byMd5[md5] = path;
+                    paths[id] = path;
                     found++;
                 }
             }
@@ -58,10 +58,9 @@ public static class VfsPathRestorer
         }
 
         var restored = 0;
-        for (var row = 0; row < archive.FileCount; row++)
+        foreach (var (row, hash) in hashes)
         {
-            if (byMd5.TryGetValue(archive.GetEntryInfo(row).IndexHash, out var path) &&
-                archive.RenameEntry(row, path))
+            if (paths[hash] is { } path && archive.RenameEntry(row, path))
             {
                 restored++;
             }

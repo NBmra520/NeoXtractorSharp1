@@ -19,7 +19,7 @@ public sealed record WpkOpenOptions
 public static class ArchiveFactory
 {
     private static readonly Lazy<IArchiveProvider[]> Providers = new(() =>
-        GamePlugins.Installed.Select(plugin => plugin.ArchiveProvider).OfType<IArchiveProvider>().ToArray());
+        GamePlugins.Capabilities<IArchiveProvider>().ToArray());
 
     public static IEnumerable<string> PluginFileExtensions =>
         Providers.Value.SelectMany(provider => provider.FileExtensions).Distinct(StringComparer.OrdinalIgnoreCase);
@@ -35,7 +35,7 @@ public static class ArchiveFactory
         {
             return [];
         }
-        return GamePlugins.Get(gameId)?.ArchiveProvider is { } provider
+        return GamePlugins.Get(gameId)?.GetCapability<IArchiveProvider>() is { } provider
             ? provider.FileExtensions.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
             : [];
     }
@@ -48,7 +48,7 @@ public static class ArchiveFactory
         {
             return plugin?.GetCapability<IFolderArchiveProvider>() is { } folder
                 ? folder.OpenFolder(path)
-                : new FolderArchiveReader(path, plugin?.LooseFileDecoder);
+                : new FolderArchiveReader(path, plugin?.GetCapability<ILooseFileDecoder>());
         }
 
         Span<byte> magic = stackalloc byte[4];
@@ -59,7 +59,7 @@ public static class ArchiveFactory
 
         if (magic.SequenceEqual("NXPK"u8) || magic.SequenceEqual("EXPK"u8))
         {
-            return new NpkFile(path, options);
+            return new NpkFile(path, options, plugin?.GetCapability<INpkExtensionFactory>()?.Create(path));
         }
 
         if (magic.SequenceEqual(WpkConstants.IdxMagic) || magic.SequenceEqual(WpkConstants.WpkMagic))
@@ -78,12 +78,12 @@ public static class ArchiveFactory
                 }
             }
         }
-        else if (plugin?.ArchiveProvider?.TryOpen(path, magic) is { } selected)
+        else if (plugin?.GetCapability<IArchiveProvider>()?.TryOpen(path, magic) is { } selected)
         {
             return selected;
         }
 
-        if (plugin?.LooseFileDecoder is { } decoder)
+        if (plugin?.GetCapability<ILooseFileDecoder>() is { } decoder && decoder.CanOpenFile(magic))
         {
             return new FolderArchiveReader(new FileInfo(path), decoder);
         }

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using NeoXtractor.Core.Archives;
@@ -11,17 +12,22 @@ namespace NeoXtractor.Core.Wpk;
 /// </summary>
 public sealed class WpkPayloadProcessor
 {
+    private static bool IsDtsz(ReadOnlySpan<byte> data) =>
+        data.StartsWith("DTSZ"u8) && data[4..].StartsWith<byte>([0x28, 0xB5, 0x2F, 0xFD]);
+
     public (byte[] Data, bool Unpacked) MaybeUnpackDtsz(byte[] data, string context)
     {
-        if (data.Length < 8 || !data.AsSpan(0, 4).SequenceEqual("DTSZ"u8)
-            || !data.AsSpan(4, 4).SequenceEqual(new byte[] { 0x28, 0xB5, 0x2F, 0xFD }))
+        if (!IsDtsz(data))
         {
             return (data, false);
         }
         try
         {
-            var unpacked = Decompression.ZstdDecompress(data[4..]);
-            Log.Debug($"DTSZ unpacked: {context} in={data.Length} out={unpacked.Length}");
+            var unpacked = Decompression.ZstdDecompress(data.AsSpan(4));
+            if (Log.IsDebugEnabled)
+            {
+                Log.Debug($"DTSZ unpacked: {context} in={data.Length} out={unpacked.Length}");
+            }
             return (unpacked, true);
         }
         catch (Exception exc)
@@ -38,7 +44,10 @@ public sealed class WpkPayloadProcessor
             return (data, false);
         }
         var stripped = data[4..];
-        Log.Debug($"ENON header stripped: {context} in={data.Length} out={stripped.Length}");
+        if (Log.IsDebugEnabled)
+        {
+            Log.Debug($"ENON header stripped: {context} in={data.Length} out={stripped.Length}");
+        }
         return (stripped, true);
     }
 
@@ -292,6 +301,70 @@ public sealed class WpkPayloadProcessor
     /// <summary>Continuously strip simple wrappers and unpack nested payloads.</summary>
     public void UnwrapNestedPayloads(ArchiveEntry entry, string context)
         => PayloadPipeline.Unwrap(entry, context, beforeCompression: TryUnwrapContainer);
+
+    internal void UnwrapForScan(ArchiveEntry entry, string context) =>
+        PayloadPipeline.Unwrap(entry, context, beforeCompression: ScanContainer);
+
+    private bool ScanContainer(ArchiveEntry entry, string context)
+    {
+        var data = entry.Data.AsSpan();
+        if (data.StartsWith("ENON"u8) && TryRecordTexture(entry, data[4..], "ENON"))
+        {
+            return true;
+        }
+        if (!IsDtsz(data))
+        {
+            return TryUnwrapContainer(entry, context);
+        }
+
+        var frame = data[4..];
+        try
+        {
+            var size = ZstdSharp.Decompressor.GetDecompressedSize(frame);
+            if (size > 4 << 20)
+            {
+                return TryUnwrapContainer(entry, context);
+            }
+
+            var buffer = ArrayPool<byte>.Shared.Rent((int)size);
+            try
+            {
+                using var decoder = new ZstdSharp.Decompressor();
+                var written = decoder.Unwrap(frame, buffer.AsSpan(0, (int)size));
+                var result = buffer.AsSpan(0, written);
+                if (!TryRecordTexture(entry, result, "DTSZ"))
+                {
+                    // The next layer or a content filter needs owned bytes.
+                    entry.Data = result.ToArray();
+                    entry.UnwrapLayers.Add("DTSZ");
+                }
+                return true;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+        catch (Exception exc) when (exc is not OutOfMemoryException and not OperationCanceledException)
+        {
+            Log.Warning($"DTSZ decompress failed for {context}: {exc.Message}");
+            return false;
+        }
+    }
+
+    private static bool TryRecordTexture(ArchiveEntry entry, ReadOnlySpan<byte> bytes, string layer)
+    {
+        if (Detection.ScanTexture(bytes) is not { } extension)
+        {
+            return false;
+        }
+        entry.UnwrapLayers.Add(layer);
+        entry.FileLength = entry.FileOriginalLength = (uint)bytes.Length;
+        entry.Extension = entry.SourceExtension = extension;
+        entry.Category = Detection.GetFileCategory(extension);
+        entry.ReleaseData();
+        return true;
+    }
 
     private bool TryUnwrapContainer(ArchiveEntry entry, string context)
     {

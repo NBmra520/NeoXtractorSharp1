@@ -10,7 +10,7 @@ namespace NeoXtractor.Core.Wpk;
 /// Reader for SKPW IDX + WPK packages and standalone FKPW WPK files.
 /// Ported from core/wpk/wpk_file.py.
 /// </summary>
-public sealed class IdxWpkFile : IPathMappedArchive
+public sealed class IdxWpkFile : IPathMappedArchive, IArchiveEntryScanner
 {
     private readonly Dictionary<uint, FileStream?> _wpkCache = [];
     private readonly Dictionary<string, FileStream?> _altHandleCache = [];
@@ -23,7 +23,8 @@ public sealed class IdxWpkFile : IPathMappedArchive
     public bool MergeCounterpart { get; }
     public bool RestorePaths { get; }
 
-    private Dictionary<int, ArchiveEntry> Entries { get; set; } = [];
+    private ArchiveEntryCache _cache = new();
+    public long IndexVersion { get; private set; }
     private List<WpkIndexRecord> Indices { get; set; } = [];
     public int FileCount => Indices.Count;
 
@@ -37,6 +38,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
     /// <summary>Plugin id of the game this package belongs to, when known.</summary>
     public string? GameId { get; }
+    public IGameMappingSupport? Mapping { get; }
 
     public string Mode { get; private set; } = string.Empty;
     public string? IndexPath { get; private set; }
@@ -71,8 +73,6 @@ public sealed class IdxWpkFile : IPathMappedArchive
         FilePath = filePath;
         MergeCounterpart = mergeCounterpart;
         RestorePaths = restorePaths;
-        // Set before the automatic restore below so the package is named with
-        // its own game's tables instead of the default plugin's.
         GameId = gameId;
         BaseDir = Path.GetDirectoryName(Path.GetFullPath(filePath)) ?? ".";
         BaseStem = Path.GetFileNameWithoutExtension(filePath);
@@ -89,11 +89,12 @@ public sealed class IdxWpkFile : IPathMappedArchive
         if (magic.SequenceEqual(WpkConstants.IdxMagic))
         {
             Mode = "idx";
+            Mapping = PathMapping.ForGame(gameId);
             IndexPath = filePath;
             Log.Info($"Opening IDX file: {IndexPath}");
             using var file = SharedFile.OpenRead(IndexPath);
             var count = IdxReader.ReadHeader(file);
-            Indices.AddRange(IdxReader.ReadIdxIndices(file, count));
+            Indices = IdxReader.ReadIdxIndices(file, count);
             if (MergeCounterpart)
             {
                 MergeCounterpartIdx();
@@ -124,7 +125,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
         if (Mode == "idx" && RestorePaths)
         {
-            PathMapping.Resolve(GameId)?.RestorePaths(this);
+            Mapping?.RestorePaths(this);
         }
     }
 
@@ -138,7 +139,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
         {
             return 0;
         }
-        var restored = PathMapping.Resolve(GameId)?.RestorePaths(this, tablePaths, pathIndexPath) ?? 0;
+        var restored = Mapping?.RestorePaths(this, tablePaths, pathIndexPath) ?? 0;
         _selectedNameTables = tablePaths?.ToArray();
         ResetPathLookup();
         return restored;
@@ -154,7 +155,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
         }
 
         record.Filename = name;
-        if (Entries.TryGetValue(index, out var entry))
+        if (_cache.Find(index) is { } entry)
         {
             entry.Filename = name;
         }
@@ -166,7 +167,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
     private VfsEntryLookup? CreatePathLookup()
     {
-        if (IndexPath is null || PathMapping.Resolve(GameId) is not { } mapping)
+        if (IndexPath is null || Mapping is not { } mapping)
         {
             return null;
         }
@@ -181,7 +182,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
     public void ReplaceIndex(IReadOnlyList<ArchiveIndexItem> rows)
     {
         var indices = new List<WpkIndexRecord>(rows.Count);
-        var entries = new Dictionary<int, ArchiveEntry>(rows.Count);
+        var entries = new ArchiveEntryCache();
         foreach (var row in rows)
         {
             var newIndex = indices.Count;
@@ -200,46 +201,20 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
             if (row.Entry is { } entry)
             {
-                entries.Add(newIndex, entry);
+                entries.Publish(newIndex, entry);
             }
         }
 
         Indices = indices;
-        Entries = entries;
+        _cache = entries;
+        IndexVersion++;
         ResetPathLookup();
     }
 
     private static List<WpkIndexRecord> ReadIdxRecords(string idxPath)
     {
-        var records = new List<WpkIndexRecord>();
         using var file = SharedFile.OpenRead(idxPath);
-        Span<byte> magic = stackalloc byte[4];
-        file.ReadExactly(magic);
-        if (!magic.SequenceEqual(WpkConstants.IdxMagic))
-        {
-            throw new InvalidDataException($"Not a valid WPKS (.idx) file: {idxPath}");
-        }
-        file.Seek(0x0C, SeekOrigin.Begin);
-        var count = (int)BinaryReaderEx.ReadUInt32(file);
-        var recSize = IdxReader.DetectIdxRecSize(file, count);
-        file.Seek(WpkConstants.IdxHeadSize, SeekOrigin.Begin);
-        for (var i = 0; i < count; i++)
-        {
-            var rec = new byte[recSize];
-            file.ReadExactly(rec);
-            var (rawHash, pkgId, fileOffset, payloadSize, hdrSize) = IdxReader.ParseIdxRecord(rec, recSize);
-            records.Add(new WpkIndexRecord
-            {
-                IndexHash = Convert.ToHexString(rawHash).ToLowerInvariant(),
-                PkgId = pkgId,
-                FileOffset = fileOffset,
-                FileLength = (uint)(hdrSize + payloadSize),
-                FileOriginalLength = (uint)(hdrSize + payloadSize),
-                HdrSize = hdrSize,
-                PayloadSize = payloadSize,
-            });
-        }
-        return records;
+        return IdxReader.ReadIdxIndices(file, IdxReader.ReadHeader(file));
     }
 
     /// <summary>
@@ -294,21 +269,11 @@ public sealed class IdxWpkFile : IPathMappedArchive
                 continue;
             }
 
-            var newIndex = new WpkIndexRecord
-            {
-                FileSignature = Convert.ToUInt64(rec.IndexHash[..16], 16),
-                FileOffset = rec.FileOffset,
-                FileLength = rec.FileLength,
-                FileOriginalLength = rec.FileLength,
-                Filename = rec.IndexHash,
-                PkgId = rec.PkgId,
-                HdrSize = rec.HdrSize,
-                PayloadSize = rec.PayloadSize,
-                IndexHash = rec.IndexHash,
-                AltDir = counterpartDir,
-            };
-            Indices.Add(newIndex);
-            current[rec.IndexHash] = newIndex;
+            // Counterpart-only entries historically use the first 16 hex digits as a big-endian signature.
+            rec.FileSignature = BinaryPrimitives.ReverseEndianness(rec.FileSignature);
+            rec.AltDir = counterpartDir;
+            Indices.Add(rec);
+            current[rec.IndexHash] = rec;
             added++;
         }
 
@@ -384,38 +349,16 @@ public sealed class IdxWpkFile : IPathMappedArchive
         }
     }
 
-    public bool IsEntryLoaded(int index) => Entries.ContainsKey(index);
+    public bool IsEntryLoaded(int index) => _cache.Find(index) is not null;
 
-    public bool HasEntryData(int index) =>
-        Entries.TryGetValue(index, out var entry) && !entry.DataReleased;
+    public bool HasEntryData(int index) => _cache.Find(index) is { DataReleased: false };
 
-    public void ReleaseEntryData(int index)
-    {
-        if (Entries.TryGetValue(index, out var entry))
-        {
-            entry.ReleaseData();
-        }
-    }
+    public void ReleaseEntryData(int index) => _cache.Release(index);
 
-    public ArchiveEntry? FindEntryByName(string path)
-    {
-        path = path.Replace("/", "\\").Split('.', 2)[0];
-        for (var i = 0; i < Entries.Count; i++)
-        {
-            if (Entries.TryGetValue(i, out var entry) && entry.Basename.Contains(path))
-            {
-                return entry;
-            }
-        }
-        return null;
-    }
+    public ArchiveEntry? FindEntryByName(string path) => _cache.FindByName(path);
 
     public ArchiveEntry? FindEntryById(int index)
     {
-        if (index >= 0 && index < Indices.Count && Entries.TryGetValue(index, out var entry))
-        {
-            return entry;
-        }
         if (index < 0 || index >= Indices.Count)
         {
             var failed = new ArchiveEntry();
@@ -423,7 +366,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
             failed.DataFlags |= ArchiveEntryDataFlags.Error;
             return failed;
         }
-        return null;
+        return _cache.Find(index);
     }
 
     public bool CanDecodeConcurrently => true;
@@ -437,16 +380,20 @@ public sealed class IdxWpkFile : IPathMappedArchive
     }
 
     /// <summary>Publishes a decoded entry into the entry cache.</summary>
-    public void PublishEntry(int index, ArchiveEntry entry) => Entries[index] = entry;
+    public void PublishEntry(int index, ArchiveEntry entry) => _cache.Publish(index, entry);
 
     /// <summary>
     /// Decodes an entry without caching it. Safe to call from several threads:
     /// package handles are only opened under the resolver locks and all payload
     /// reads are positional.
     /// </summary>
-    public ArchiveEntry DecodeEntry(int index)
+    public ArchiveEntry DecodeEntry(int index) => DecodeEntry(index, scan: false);
+
+    ArchiveEntry IArchiveEntryScanner.ScanEntry(int index) => DecodeEntry(index, scan: true);
+
+    private ArchiveEntry DecodeEntry(int index, bool scan)
     {
-        if (Entries.TryGetValue(index, out var cached) && cached.IsSynthetic)
+        if (_cache.Find(index) is { IsSynthetic: true } cached)
         {
             return cached;
         }
@@ -455,7 +402,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
         var entry = new ArchiveEntry(record);
         try
         {
-            LoadEntryData(entry, record);
+            LoadEntryData(entry, record, scan);
         }
         catch (FileNotFoundException)
         {
@@ -520,15 +467,16 @@ public sealed class IdxWpkFile : IPathMappedArchive
         entry.State = ArchiveEntryState.Cached;
     }
 
-    private void LoadEntryData(ArchiveEntry entry, WpkIndexRecord record)
+    private void LoadEntryData(ArchiveEntry entry, WpkIndexRecord record, bool scan)
     {
         var pkgId = record.PkgId;
-        byte[]? rawData;
-        byte[] payload;
+        var slot = Mode == "idx" && WpkPathResolver.IsSlotFilePkg(pkgId);
+        var stage1Context = $"{entry.Filename} pkg={pkgId} source={(slot ? "slot_file" : Mode)}";
+        var decoded = false;
 
-        if (Mode == "idx" && WpkPathResolver.IsSlotFilePkg(pkgId))
+        if (slot)
         {
-            rawData = _slotFileResolver.ReadSlotFileData(record);
+            var rawData = _slotFileResolver.ReadSlotFileData(record);
             if (rawData is null)
             {
                 throw new FileNotFoundException(
@@ -545,7 +493,9 @@ public sealed class IdxWpkFile : IPathMappedArchive
             var window = WpkPayloadWindow.Resolve(
                 (absOff, length) => Slice(rawData, (int)absOff, length),
                 0, payloadSize, record.HdrSize);
-            payload = window.Payload;
+            var result = _payloadProcessor.DecodeSlotPayloadAuto(window.Payload, stage1Context);
+            decoded = result.Decoded;
+            entry.Data = decoded ? result.Data : window.Payload;
         }
         else
         {
@@ -561,77 +511,46 @@ public sealed class IdxWpkFile : IPathMappedArchive
             {
                 payloadSize = Math.Max(0, entry.FileLength - hdrSize);
             }
-            var span = (int)Math.Max(payloadSize + hdrSize, WpkConstants.MinEmbeddedHeaderSize);
-
-            var entryOffset = (long)entry.FileOffset;
-            rawData = ReadAt(handle, entryOffset, span);
-            if (rawData.Length == 0)
+            WpkPayloadWindow.Read(handle, entry.FileOffset, payloadSize, hdrSize, entry.Filename, payload =>
             {
-                throw new FileNotFoundException(
-                    $"{entry.Filename}: resource is missing or located in a different resource pack");
-            }
-
-            var window = WpkPayloadWindow.Resolve((absoluteOffset, length) =>
-            {
-                var relativeOffset = absoluteOffset - entryOffset;
-                return relativeOffset >= 0 && length >= 0 && length <= rawData.Length - relativeOffset
-                    ? rawData.AsSpan((int)relativeOffset, length).ToArray()
-                    : ReadAt(handle, absoluteOffset, length);
-            }, entryOffset, payloadSize, hdrSize);
-            if (window.Payload.Length == 0)
-            {
-                throw new EndOfStreamException(
-                    $"Failed to read entry data: expected {payloadSize} bytes, got 0");
-            }
-            if (window.Payload.Length < payloadSize)
-            {
-                Log.Warning($"Short payload for {entry.Filename} pkg={pkgId}: expected {payloadSize}, got {window.Payload.Length}");
-            }
-            payload = window.Payload;
+                if (payload.IsEmpty)
+                {
+                    throw new EndOfStreamException($"Failed to read entry data: expected {payloadSize} bytes, got 0");
+                }
+                if (payload.Length < payloadSize)
+                {
+                    Log.Warning($"Short payload for {entry.Filename} pkg={pkgId}: expected {payloadSize}, got {payload.Length}");
+                }
+                var result = WpkDecryption.TryDecodeBody(payload, stage1Context);
+                decoded = result.HasValue;
+                entry.Data = result?.Body ?? payload.ToArray();
+            });
         }
 
-        var source = entry.IsLooseFile ? "slot_file" : Mode;
-        var stage1Context = $"{entry.Filename} pkg={pkgId} source={source}";
-        byte[] processed;
-        bool decoded;
-        if (entry.IsLooseFile)
+        if (scan && !entry.IsLooseFile && FormatRegistry.HasOnlyBuiltInProcessor)
         {
-            (processed, decoded, _, _) = _payloadProcessor.DecodeSlotPayloadAuto(payload, stage1Context);
+            _payloadProcessor.UnwrapForScan(entry, stage1Context);
+            if (entry.DataReleased)
+            {
+                return;
+            }
         }
         else
         {
-            (processed, decoded, _) = WpkDecryption.TryDecodePayloadStage1(payload, stage1Context, skipHeaderDecode: false);
+            _payloadProcessor.UnwrapNestedPayloads(entry, stage1Context);
         }
-
-        entry.Data = decoded ? processed : payload;
-        _payloadProcessor.UnwrapNestedPayloads(entry, stage1Context);
 
         entry.FileLength = (uint)entry.Data.Length;
         entry.FileOriginalLength = (uint)entry.Data.Length;
 
-        if (!Detection.IsBinary(entry.Data))
+        PayloadPipeline.ProcessFormat(entry);
+
+        if (Log.IsDebugEnabled)
         {
-            entry.DataFlags |= ArchiveEntryDataFlags.Text;
+            Log.Debug($"Loaded IDX/WPK entry: {entry.Filename} pkg={pkgId} off=0x{entry.FileOffset:X} " +
+                      $"len={entry.Data.Length} ext={entry.Extension} mode={Mode} stage1={decoded} " +
+                      $"unwrap={(entry.UnwrapLayers.Count > 0 ? string.Join(",", entry.UnwrapLayers) : "-")}");
         }
-
-        var dataBeforeProcess = entry.Data;
-        var sourceExt = Detection.GetExt(entry.Data, entry.DataFlags);
-        entry.SourceExtension = sourceExt;
-
-        var processedByFormat = FormatRegistry.ProcessEntryWithProcessors(entry);
-        if (processedByFormat && !Detection.IsBinary(entry.Data))
-        {
-            entry.DataFlags |= ArchiveEntryDataFlags.Text;
-        }
-
-        entry.Extension = ReferenceEquals(entry.Data, dataBeforeProcess)
-            ? sourceExt
-            : Detection.GetExt(entry.Data, entry.DataFlags);
-        entry.Category = Detection.GetFileCategory(entry.Extension);
-
-        Log.Debug($"Loaded IDX/WPK entry: {entry.Filename} pkg={pkgId} off=0x{entry.FileOffset:X} " +
-                  $"len={entry.Data.Length} ext={entry.Extension} mode={Mode} stage1={decoded} " +
-                  $"unwrap={(entry.UnwrapLayers.Count > 0 ? string.Join(",", entry.UnwrapLayers) : "-")}");
     }
 
     private static byte[] Slice(byte[] data, int offset, int length)
@@ -644,27 +563,6 @@ public sealed class IdxWpkFile : IPathMappedArchive
         return data[offset..(offset + available)];
     }
 
-    private static byte[] ReadAt(FileStream handle, long offset, int length)
-    {
-        if (length <= 0 || offset < 0 || offset >= handle.Length)
-        {
-            return [];
-        }
-        var available = (int)Math.Min(length, handle.Length - offset);
-        var buffer = new byte[available];
-        var read = 0;
-        while (read < available)
-        {
-            var count = RandomAccess.Read(handle.SafeFileHandle, buffer.AsSpan(read), offset + read);
-            if (count <= 0)
-            {
-                break;
-            }
-            read += count;
-        }
-        return read == available ? buffer : buffer[..read];
-    }
-
     public void Dispose()
     {
         if (_disposed)
@@ -672,6 +570,8 @@ public sealed class IdxWpkFile : IPathMappedArchive
             return;
         }
         _disposed = true;
+        IndexVersion++;
+        _cache.Clear();
         PathResolver.Close();
         lock (_handleGate)
         {

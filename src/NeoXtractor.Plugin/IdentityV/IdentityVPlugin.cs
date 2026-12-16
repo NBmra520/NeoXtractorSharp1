@@ -10,8 +10,10 @@ public sealed class IdentityVPlugin : GamePlugin
 {
     public IdentityVPlugin()
     {
+        RegisterCapability<IGameMappingSupport>(new IdentityVPathMapping());
         RegisterCapability<IMeshParser>(new Id5FloatMeshParser());
         RegisterCapability<IGameSelfTest>(new IdentityVSelfTest());
+        RegisterCapability<IReadOnlyList<IGameCommand>>([new Cli.PathIndexCommand(), new Cli.WwiseIndexCommand()]);
     }
 
     public override string GameId => "identity_v";
@@ -23,12 +25,4 @@ public sealed class IdentityVPlugin : GamePlugin
         Name = DisplayName,
         WwiseEventMap = true,
     };
-
-    public override void Initialize() => PathMapping.Register(GameId, new IdentityVPathMapping());
-
-    public override IReadOnlyList<IGameCommand> Commands =>
-    [
-        new Cli.PathIndexCommand(),
-        new Cli.WwiseIndexCommand(),
-    ];
 }

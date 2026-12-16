@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>NeoXtractor.Plugin.Stzb</RootNamespace>
+  </PropertyGroup>
+
+</Project>

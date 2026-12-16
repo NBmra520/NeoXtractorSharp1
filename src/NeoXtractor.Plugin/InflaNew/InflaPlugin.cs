@@ -13,6 +13,7 @@ public abstract class InflaPlugin : GamePlugin, IWwiseMediaNames
 {
     protected InflaPlugin()
     {
+        RegisterCapability<IWwiseMediaNames>(this);
         RegisterCapability<ILooseFileDecoder>(new InflaResDecoder());
         RegisterCapability<IMeshParser>(new InflaMeshParser());
     }

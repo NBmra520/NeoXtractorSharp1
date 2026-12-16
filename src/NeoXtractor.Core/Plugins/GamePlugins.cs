@@ -1,5 +1,7 @@
 using System.Reflection;
 using McMaster.NETCore.Plugins;
+using NeoXtractor.Core.Archives;
+using NeoXtractor.Core.Audio;
 using NeoXtractor.Core.Infrastructure;
 
 namespace NeoXtractor.Core.Plugins;
@@ -33,6 +35,10 @@ public static class GamePlugins
 
     /// <summary>Every installed plugin, ordered by <see cref="GamePlugin.GameId"/>.</summary>
     public static IReadOnlyList<GamePlugin> Installed => Cached.Value.Plugins;
+
+    /// <summary>Enumerates registered services in game ID order for cross-game discovery.</summary>
+    public static IEnumerable<T> Capabilities<T>() where T : class =>
+        Installed.Select(plugin => plugin.GetCapability<T>()).OfType<T>();
 
     /// <summary>Creates one config per installed plugin.</summary>
     public static IReadOnlyList<GameConfig> CreateConfigs()
@@ -138,6 +144,17 @@ public static class GamePlugins
 
                 try
                 {
+                    // The CLR can load an old override after its base property has been removed.
+                    var obsolete = type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
+                        .FirstOrDefault(property => property.GetMethod is { IsVirtual: true } &&
+                            property.Name is "ArchiveProvider" or "LooseFileDecoder" or "NpkExtension"
+                                or "MeshParser" or "SelfTest" or "Commands");
+                    if (obsolete is not null)
+                    {
+                        Log.Warning($"Ignoring game plugin {type.FullName}. Replace {obsolete.Name} with RegisterCapability<T> and rebuild.");
+                        continue;
+                    }
+
                     if (Activator.CreateInstance(type) is GamePlugin plugin)
                     {
                         var gameId = plugin.GameId;
@@ -159,14 +176,13 @@ public static class GamePlugins
         }
 
         var initialized = new Dictionary<string, GamePlugin>(StringComparer.OrdinalIgnoreCase);
-        // Initialize only the surviving plugins: an ignored duplicate must not
-        // get a chance to overwrite the global mapping registry.
         foreach (var (gameId, plugin) in plugins.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             try
             {
-                plugin.Initialize();
-                plugin.SealCapabilities();
+                plugin.InitializeAndSeal();
+                CheckExplicitRegistration<IFolderArchiveProvider>(plugin);
+                CheckExplicitRegistration<IWwiseMediaNames>(plugin);
                 initialized.Add(gameId, plugin);
             }
             catch (Exception exception)
@@ -177,6 +193,15 @@ public static class GamePlugins
 
         Log.Info($"Game plugins: {string.Join(", ", initialized.Keys)}");
         return new PluginCatalog(Array.AsReadOnly(initialized.Values.ToArray()), initialized);
+    }
+
+    // Older hosts dispatched folder and audio services by casting the plugin directly.
+    private static void CheckExplicitRegistration<T>(GamePlugin plugin) where T : class
+    {
+        if (plugin is T && plugin.GetCapability<T>() is null)
+        {
+            throw new InvalidOperationException($"Register {typeof(T).Name} explicitly with RegisterCapability<T> and rebuild.");
+        }
     }
 
     /// <summary>

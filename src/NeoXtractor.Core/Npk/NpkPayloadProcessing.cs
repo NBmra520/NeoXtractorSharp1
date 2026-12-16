@@ -10,9 +10,9 @@ public static class NpkPayloadProcessing
     public static void Process(ArchiveEntry entry, string entryPath,
         Func<ArchiveEntry, string, NpkPayloadLayer?>? unwrap = null)
     {
-        entry.UnwrapLayers.Clear();
+        entry.ResetLayers();
         string? outputFilename = null;
-        var encrypted = false;
+        var finished = false;
 
         bool TryGameLayer(ArchiveEntry current, string path)
         {
@@ -22,56 +22,44 @@ public static class NpkPayloadProcessing
                 return false;
             }
 
+            if (layer.IsDecodedView)
+            {
+                current.SourceData = current.Data;
+                current.HasDecodedView = true;
+                current.SourceExtension = Path.GetExtension(path).TrimStart('.');
+                finished = true;
+            }
             current.Data = layer.Data;
             outputFilename = layer.OutputFilename ?? outputFilename;
             if (layer.IsEncrypted)
             {
-                encrypted = true;
+                finished = true;
                 current.DataFlags |= ArchiveEntryDataFlags.Encrypted;
                 return false;
             }
             current.UnwrapLayers.Add(layer.Name);
-            return true;
+            return !layer.IsDecodedView;
         }
 
         PayloadPipeline.Unwrap(entry, entryPath, afterCompression: unwrap is null ? null : TryGameLayer);
-        if (encrypted)
+        if (!finished)
         {
-            ApplyFilename(entry, outputFilename);
-            return;
+            PayloadPipeline.ProcessFormat(entry);
+            if (entry.HasDecodedView && Path.GetExtension(entryPath) is { Length: > 1 } extension)
+            {
+                entry.SourceExtension = extension[1..];
+            }
         }
-
-        var binary = Detection.IsBinary(entry.Data);
-        if (!binary)
+        if (outputFilename is not null)
         {
-            entry.DataFlags |= ArchiveEntryDataFlags.Text;
+            entry.Filename = outputFilename;
+            entry.Extension = Path.GetExtension(outputFilename).TrimStart('.');
+            entry.Category = Detection.GetFileCategory(entry.Extension);
+            if (finished && entry.HasDecodedView && entry.SourceExtension.Length == 0)
+            {
+                entry.SourceExtension = entry.Extension;
+            }
         }
-
-        var processed = FormatRegistry.ProcessEntryWithProcessors(entry);
-        if (processed && !Detection.IsBinary(entry.Data))
-        {
-            entry.DataFlags |= ArchiveEntryDataFlags.Text;
-        }
-
-        if (outputFilename is null)
-        {
-            entry.Extension = Detection.GetExt(entry.Data, entry.DataFlags);
-        }
-        else
-        {
-            ApplyFilename(entry, outputFilename);
-        }
-        var category = Detection.GetFileCategory(entry.Extension);
-
-        Log.Debug($"Entry {entry.Filename}: {category}");
-    }
-
-    private static void ApplyFilename(ArchiveEntry entry, string? filename)
-    {
-        if (filename is not null)
-        {
-            entry.Filename = filename;
-            entry.Extension = Path.GetExtension(filename).TrimStart('.');
-        }
+        Log.Debug($"Entry {entry.Filename}: {entry.Category}");
     }
 }

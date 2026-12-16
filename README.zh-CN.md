@@ -87,10 +87,12 @@ neoxtractor-cli selftest --vectors vectors.json
 | `--config <json>` | 游戏配置 JSON（XOR/AES 密钥、名称映射） |
 | `--xor-key <uint>` | 覆盖 BASIC_XOR 解密密钥 |
 | `--filter <glob>` | 按文件名筛选条目 |
-| `--raw` | 导出原始字节而非解码后的内容 |
+| `--raw` | 导出格式转换前的源数据。容器层可能已完成解密和解压。 |
 | `--merge-counterpart` | 叠加基础包 / 热更包的对应 IDX（仅 WPK） |
 | `--restore-paths` | 从 THFB + `path_index.bin` 恢复原始 VFS 路径（仅 WPK） |
 | `--log-level <level>` | `Debug` / `Info` / `Warning` / `Error` / `Critical` |
+
+同一批次的多个文件写入同一路径时，按导出顺序，最后一个文件保留原名，前面的文件按序号添加后缀，例如 `skybox~76.mtl`。原目标路径上已有的文件仍可能被覆盖，自动生成的文件名会避开已占用的路径。
 
 ### 支持的游戏
 
@@ -100,13 +102,22 @@ neoxtractor-cli selftest --vectors vectors.json
 | `eggyparty` | EggyParty（蛋仔派对） | `EggyParty` |
 | `hpma` | Harry Potter: Magic Awakened | `Hpma` |
 | `lifeafter` | LifeAfter（明日之后） | `LifeAfter` |
-| `infla_new` | Infinite Lagrange - New（无尽的拉格朗日） | `InflaNew` |
+| `infla_new` | Infinite Lagrange - 移动端（无尽的拉格朗日） | `InflaNew` |
+| `infla_pc` | Infinite Lagrange - PC（无尽的拉格朗日） | `InflaNew` |
+| `infla_res` | Infinite Lagrange - Res（无尽的拉格朗日） | `InflaNew` |
 | `omy_omrc` | Onmyoji（阴阳师） | `OmyOmrc` |
 | `smc` | Super Mecha Champions（机动都市阿尔法） | `Smc` |
+| `stzb` | Infinite Borders | `Stzb` |
 | `wj` | Westward Journey（梦幻西游） | `Wj` |
 | `generic` | 通用回退 | `Generic` |
 
+选择 `Infinite Borders`（`--game stzb`）打开 NPK。游戏程序集位于 `assembly.npk`，运行库位于 `runtime.npk`。将 `res/_all_res_file.bin` 或 `_all_res_file.bin` 放在包所在目录即可恢复已知路径。加 `--raw` 可保留 NPK 解压后的原始 DLL 字节。模型转换示例为 `mesh model.mesh --game stzb --format gltf`。
+
+选择 `Infinite Borders - Res`（命令行：`--game stzb_res`），使用原来的 Open 入口选择 RES 散文件目录。不支持单独打开 DLL 或 APK；Raw 导出保留原始字节。 普通导出先识别明文，再尝试已知 XOR，仅在候选通过受支持的格式校验时才解码。不能确认的文件原样保留，不视为明文。
+
 将目录传给 `info`、`list`、`extract`。未提供散文件解码器的插件保留原始内容。`infla_new` 也支持单个散文件，原有 `infla_res` 配置仍可用。使用 `--raw` 导出原始数据。
+
+游戏插件在构造函数或 `Initialize` 中用 `RegisterCapability<T>` 显式注册每项能力。插件自身实现 `IFolderArchiveProvider` 时，调用 `RegisterCapability<IFolderArchiveProvider>(this)`。CLI 命令统一注册为 `IReadOnlyList<IGameCommand>`，路径映射注册为 `IGameMappingSupport`。旧插件请将虚属性和全局映射注册迁移到上述接口，再用当前 Core 重新编译。
 
 ## 开发
 

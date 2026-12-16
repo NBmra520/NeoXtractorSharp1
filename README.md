@@ -87,10 +87,12 @@ Common options:
 | `--config <json>` | Game config JSON (XOR/AES keys, name map) |
 | `--xor-key <uint>` | Override the BASIC_XOR decryption key |
 | `--filter <glob>` | Filter entries by filename |
-| `--raw` | Export original source bytes instead of decoded data |
+| `--raw` | Export source bytes before format conversion. The container may already have been decrypted and decompressed. |
 | `--merge-counterpart` | Overlay the base/hot-update counterpart IDX (WPK only) |
 | `--restore-paths` | Restore original VFS paths from THFB + `path_index.bin` (WPK only) |
 | `--log-level <level>` | `Debug` / `Info` / `Warning` / `Error` / `Critical` |
+
+When several files in one export share an output path, the last one in export order keeps the requested name. Earlier files get a suffix based on their position, such as `skybox~76.mtl`. Existing files at requested paths can still be replaced. Generated names skip occupied paths.
 
 ### Supported games
 
@@ -100,17 +102,26 @@ Common options:
 | `eggyparty` | EggyParty | `EggyParty` |
 | `hpma` | Harry Potter: Magic Awakened | `Hpma` |
 | `lifeafter` | LifeAfter | `LifeAfter` |
-| `infla_new` | Infinite Lagrange - New | `InflaNew` |
+| `infla_new` | Infinite Lagrange - Mobile | `InflaNew` |
+| `infla_pc` | Infinite Lagrange - PC | `InflaNew` |
+| `infla_res` | Infinite Lagrange - Res | `InflaNew` |
 | `omy_omrc` | Onmyoji | `OmyOmrc` |
 | `smc` | Super Mecha Champions | `Smc` |
+| `stzb` | Infinite Borders | `Stzb` |
 | `wj` | Westward Journey | `Wj` |
 | `generic` | Generic fallback | `Generic` |
+
+Standalone DLLs and APKs are not supported. Open an NPK with `--game stzb`. Use `assembly.npk` for game assemblies and `runtime.npk` for runtime libraries. Keep `res/_all_res_file.bin` or `_all_res_file.bin` next to the NPK to restore known paths. Use `--raw` to keep the original DLL bytes after NPK decompression. Convert models with `mesh model.mesh --game stzb --format gltf`.
+
+Select `Infinite Borders - Res` (CLI: `--game stzb_res`) and use Open to select a loose resource directory. The decoder keeps recognized unencrypted files and unrecognized data intact; Raw export retains the original stored bytes. Only files that pass a supported format check after the XOR probe are decoded; a matching magic value alone is not enough. An inconclusive result is not treated as proof that the input was unencrypted.
 
 Pass a folder to `info`, `list` or `extract`. Without a loose-file decoder, entries retain their original bytes. With `infla_new`, you can also open a single loose resource. The `infla_res` folder profile remains available. Use `--raw` to export original bytes. Loose files bypass decoding in raw mode, including damaged packed scripts.
 
 When opening files, built-in NPK and IDX/WPK signatures take precedence. Omit `--game` or select `generic` for automatic archive provider discovery. A specific game selects its own provider before falling back to its loose-file decoder.
 
-Plugin authors should rebuild against the updated Core. Ordered readers implement `IIndexedArchiveReader` and expose metadata via `GetEntryInfo`. Use `ArchiveEntryHandle.FromIndex(this)` for enumeration. Implement `IRawEntrySource` only if the reader can provide the original export bytes and name directly. Reacquire handles after replacing an index.
+Game plugins must register each service in the constructor or `Initialize` using `RegisterCapability<T>`. For example, a plugin that implements `IFolderArchiveProvider` calls `RegisterCapability<IFolderArchiveProvider>(this)`. Register CLI commands as `IReadOnlyList<IGameCommand>` and path mapping as `IGameMappingSupport`. Replace virtual service properties and global mapping registrations, then rebuild against the current Core.
+
+Ordered readers implement `IIndexedArchiveReader` and expose metadata via `GetEntryInfo`. Use `ArchiveEntryHandle.FromIndex(this)` for enumeration. Implement `IRawEntrySource` only if the reader can provide the original export bytes and name directly. Reacquire handles after replacing an index.
 
 ## Development
 

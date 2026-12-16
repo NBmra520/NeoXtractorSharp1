@@ -4,6 +4,12 @@ using NeoXtractor.Core.Infrastructure;
 
 namespace NeoXtractor.Core.Archives;
 
+/// <summary>Optional scan path for readers that can classify entries without retaining a payload.</summary>
+internal interface IArchiveEntryScanner
+{
+    ArchiveEntry ScanEntry(int index);
+}
+
 /// <summary>
 /// Decodes archive entries on several threads and publishes them through
 /// <see cref="ArchiveEntryHandle.Publish"/>.
@@ -47,7 +53,25 @@ public static class ParallelEntryLoader
         int maxDegreeOfParallelism,
         CancellationToken cancellationToken,
         bool retainData,
-        Action<ArchiveEntry>? onEntryPublished = null)
+        Action<ArchiveEntry>? onEntryPublished = null) =>
+        LoadCore(reader, indices, maxDegreeOfParallelism, cancellationToken, retainData, onEntryPublished, null);
+
+    /// <summary>
+    /// Publishes list metadata. Texture data may already be released when the callback runs.
+    /// Other entries remain available during the callback for content filters.
+    /// </summary>
+    public static void Scan(IArchiveReader reader, IReadOnlyList<int> indices, int maxDegreeOfParallelism,
+        CancellationToken cancellationToken, Action<ArchiveEntry>? onEntryPublished = null)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        var reloadable = reader.CanReloadEntries;
+        LoadCore(reader, indices, maxDegreeOfParallelism, cancellationToken, !reloadable, onEntryPublished,
+            reloadable ? reader as IArchiveEntryScanner : null);
+    }
+
+    private static void LoadCore(IArchiveReader reader, IReadOnlyList<int> indices, int maxDegreeOfParallelism,
+        CancellationToken cancellationToken, bool retainData, Action<ArchiveEntry>? onEntryPublished,
+        IArchiveEntryScanner? scanner)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(indices);
@@ -76,7 +100,7 @@ public static class ParallelEntryLoader
             foreach (var handle in pending)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Publish(handle, TryDecode(handle), retainData, onEntryPublished);
+                Publish(handle, TryDecode(handle, scanner), retainData, onEntryPublished);
             }
             cancellationToken.ThrowIfCancellationRequested();
             return;
@@ -86,6 +110,40 @@ public static class ParallelEntryLoader
         // plugin scan from racing with itself when the first workers start.
         FormatRegistry.GetAllProcessors();
 
+        long Estimate(int i)
+        {
+            try
+            {
+                return ArchiveWorkBudget.Estimate(pending[i].Info);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // A loose file may disappear after enumeration. Let TryDecode report it in isolation.
+                return long.MaxValue;
+            }
+        }
+
+        for (var start = 0; start < pending.Count;)
+        {
+            var end = ArchiveWorkBudget.EndExclusive(start, pending.Count, Estimate, cancellationToken);
+            if (end == start + 1)
+            {
+                var handle = pending[start];
+                Publish(handle, TryDecode(handle, scanner), retainData, onEntryPublished);
+            }
+            else
+            {
+                LoadBatch(pending, start, end, degree, cancellationToken, retainData, onEntryPublished, scanner);
+            }
+            start = end;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    private static void LoadBatch(List<ArchiveEntryHandle> pending, int start, int end, int degree,
+        CancellationToken cancellationToken, bool retainData, Action<ArchiveEntry>? onEntryPublished,
+        IArchiveEntryScanner? scanner)
+    {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var workerToken = stop.Token;
         using var results = new BlockingCollection<(ArchiveEntryHandle Handle, ArchiveEntry? Entry)>(degree * 2);
@@ -94,14 +152,17 @@ public static class ParallelEntryLoader
         {
             try
             {
-                Parallel.ForEach(
-                    pending,
+                Parallel.For(start, end,
                     new ParallelOptions
                     {
                         MaxDegreeOfParallelism = degree,
                         CancellationToken = workerToken,
                     },
-                    handle => results.Add((handle, TryDecode(handle)), workerToken));
+                    index =>
+                    {
+                        var handle = pending[index];
+                        results.Add((handle, TryDecode(handle, scanner)), workerToken);
+                    });
             }
             catch (OperationCanceledException) when (workerToken.IsCancellationRequested)
             {
@@ -139,11 +200,11 @@ public static class ParallelEntryLoader
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    private static ArchiveEntry? TryDecode(ArchiveEntryHandle handle)
+    private static ArchiveEntry? TryDecode(ArchiveEntryHandle handle, IArchiveEntryScanner? scanner)
     {
         try
         {
-            return handle.Decode();
+            return scanner is not null && handle.IsCurrent ? scanner.ScanEntry(handle.Ordinal) : handle.Decode();
         }
         catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException))
         {
