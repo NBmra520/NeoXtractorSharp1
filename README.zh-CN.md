@@ -113,7 +113,7 @@ neoxtractor-cli selftest --vectors vectors.json
 
 选择 `Infinite Borders`（`--game stzb`）打开 NPK。游戏程序集位于 `assembly.npk`，运行库位于 `runtime.npk`。将 `res/_all_res_file.bin` 或 `_all_res_file.bin` 放在包所在目录即可恢复已知路径。加 `--raw` 可保留 NPK 解压后的原始 DLL 字节。模型转换示例为 `mesh model.mesh --game stzb --format gltf`。
 
-选择 `Infinite Borders - Res`（命令行：`--game stzb_res`），使用原来的 Open 入口选择 RES 散文件目录。不支持单独打开 DLL 或 APK；Raw 导出保留原始字节。
+选择 `Infinite Borders - Res`（命令行：`--game stzb_res`），使用原来的 Open 入口选择 RES 散文件目录。不支持单独打开 DLL 或 APK；Raw 导出保留原始字节。 普通导出先识别明文，再尝试已知 XOR，仅在候选通过受支持的格式校验时才解码。不能确认的文件原样保留，不视为明文。
 
 将目录传给 `info`、`list`、`extract`。未提供散文件解码器的插件保留原始内容。`infla_new` 也支持单个散文件，原有 `infla_res` 配置仍可用。使用 `--raw` 导出原始数据。
 
