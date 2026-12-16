@@ -107,8 +107,11 @@ neoxtractor-cli selftest --vectors vectors.json
 | `infla_res` | Infinite Lagrange - Res（无尽的拉格朗日） | `InflaNew` |
 | `omy_omrc` | Onmyoji（阴阳师） | `OmyOmrc` |
 | `smc` | Super Mecha Champions（机动都市阿尔法） | `Smc` |
+| `stzb` | 率土之滨（Infinite Borders） | `Stzb` |
 | `wj` | Westward Journey（梦幻西游） | `Wj` |
 | `generic` | 通用回退 | `Generic` |
+
+选择 `stzb` 可直接打开 G10 APK 或单独的 NPK。单独打开 NPK 时，将 `res/_all_res_file.bin` 或 `_all_res_file.bin` 放在包所在目录即可恢复已知路径。APK 导出按包名分目录，使用 `--filter "assembly/*"` 提取游戏程序集，使用 `--filter "runtime/*"` 提取运行库。加 `--raw` 可保留 NPK 解压后的原始 DLL 字节。模型转换示例为 `mesh model.mesh --game stzb --format gltf`。
 
 将目录传给 `info`、`list`、`extract`。未提供散文件解码器的插件保留原始内容。`infla_new` 也支持单个散文件，原有 `infla_res` 配置仍可用。使用 `--raw` 导出原始数据。
 

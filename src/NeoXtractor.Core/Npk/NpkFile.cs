@@ -21,7 +21,9 @@ public sealed class NpkFile : IIndexedArchiveReader
     private static readonly Lazy<INpkExtension[]> Extensions = new(() =>
         GamePlugins.Capabilities<INpkExtension>().ToArray());
 
-    private readonly FileStream _stream;
+    private readonly Stream _stream;
+    private readonly Lock? _streamGate;
+    private readonly INpkExtension? _extension;
     private readonly Lock _statefulDecodeGate = new();
     private Arc4? _arcKey;
     private readonly Dictionary<IndexRecord, Arc4> _entryStarts = [];
@@ -67,16 +69,46 @@ public sealed class NpkFile : IIndexedArchiveReader
     public string ArchiveType => FileType.ToString();
 
     public NpkFile(string filePath, NpkReadOptions? options = null)
+        : this(filePath, options, null)
+    {
+    }
+
+    internal NpkFile(string filePath, NpkReadOptions? options, INpkExtension? extension)
+        : this(filePath, SharedFile.OpenRead(filePath), null, options, extension)
+    {
+    }
+
+    /// <summary>Owns the seekable entry stream. Siblings sharing a container must use the same read lock.</summary>
+    public static NpkFile OpenEmbedded(string name, Stream stream, Lock readLock, INpkExtension extension)
+    {
+        if (readLock is null)
+        {
+            throw new ArgumentNullException(nameof(readLock));
+        }
+
+        lock (readLock)
+        {
+            return new NpkFile(name, stream, readLock, null, extension);
+        }
+    }
+
+    private NpkFile(string filePath, Stream stream, Lock? readLock, NpkReadOptions? options, INpkExtension? extension)
     {
         FilePath = filePath;
         Options = options ?? new NpkReadOptions();
 
         Log.Info($"Opening NPK file: {filePath}");
 
-        _stream = SharedFile.OpenRead(filePath);
+        _stream = stream;
+        _streamGate = readLock;
+        _extension = extension;
 
         try
         {
+            if (!stream.CanRead || !stream.CanSeek)
+            {
+                throw new InvalidDataException($"NPK requires a seekable source: {filePath}");
+            }
             ReadHeader();
             ReadIndices();
         }
@@ -282,7 +314,7 @@ public sealed class NpkFile : IIndexedArchiveReader
         var indexData = new byte[FileCount * InfoSize];
         _stream.Position = IndexOffset;
         _stream.ReadExactly(indexData);
-        var companionNames = FileType == NpkFileType.Nxpk
+        var companionNames = _streamGate is null && FileType == NpkFileType.Nxpk
             ? NpkNameSidecar.Read(FilePath, indexData, FileCount)
             : [];
         if (FileType == NpkFileType.Expk)
@@ -319,6 +351,7 @@ public sealed class NpkFile : IIndexedArchiveReader
             var companionName = i < companionNames.Length ? companionNames[i] : null;
             var signatureKey = $"0x{index.FileSignature:x}";
             index.Filename = archiveName ?? companionName ?? Options.IndexedEntryPaths?.GetValueOrDefault(signatureKey)
+                ?? _extension?.FindEntryPath(index.FileSignature)
                 ?? indexExtension?.FindEntryPath(index.FileSignature) ?? signatureKey;
 
             Log.Debug($"Index {i}: {index.GetInfo()}");
@@ -470,7 +503,17 @@ public sealed class NpkFile : IIndexedArchiveReader
 
     private void ReadPayloadAt(long offset, byte[] buffer)
     {
-        var handle = _stream.SafeFileHandle;
+        if (_streamGate is not null)
+        {
+            lock (_streamGate)
+            {
+                _stream.Position = offset;
+                _stream.ReadExactly(buffer);
+            }
+            return;
+        }
+
+        var handle = ((FileStream)_stream).SafeFileHandle;
         var total = 0;
         while (total < buffer.Length)
         {
@@ -589,6 +632,11 @@ public sealed class NpkFile : IIndexedArchiveReader
     private NpkPayloadLayer? UnwrapGamePayload(ArchiveEntry entry, string entryPath)
     {
         var configuredPath = Options.EntryPaths?.GetValueOrDefault($"0x{entry.FileSignature:x}");
+        if (_extension?.UnwrapPayload(entry.FileSignature, entryPath, entry.Data, configuredPath) is { } local)
+        {
+            return local;
+        }
+
         foreach (var extension in Extensions.Value)
         {
             if (extension.UnwrapPayload(entry.FileSignature, entryPath, entry.Data, configuredPath) is { } layer)

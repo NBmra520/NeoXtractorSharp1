@@ -59,7 +59,7 @@ public static class ArchiveFactory
 
         if (magic.SequenceEqual("NXPK"u8) || magic.SequenceEqual("EXPK"u8))
         {
-            return new NpkFile(path, options);
+            return new NpkFile(path, options, plugin?.GetCapability<INpkExtensionFactory>()?.Create(path));
         }
 
         if (magic.SequenceEqual(WpkConstants.IdxMagic) || magic.SequenceEqual(WpkConstants.WpkMagic))

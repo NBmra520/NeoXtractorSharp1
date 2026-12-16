@@ -70,11 +70,16 @@ public sealed class MeshData
             {
                 foreach (var index in face)
                 {
+                    if (index < 0)
+                    {
+                        return false;
+                    }
+
                     maxIndex = Math.Max(maxIndex, index);
                 }
             }
 
-            if (maxIndex >= Mesh.Faces)
+            if (maxIndex >= Mesh.Vertexes)
             {
                 return false;
             }

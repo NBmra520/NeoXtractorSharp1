@@ -56,7 +56,7 @@ The GUI uses Avalonia, with OpenGL and LibVLC in the viewer stack.
 | `src/NeoXtractor.Cli` | Command-line startup, arguments, command dispatch, and batch workflows | Core |
 | `src/NeoXtractor.Gui` | Desktop startup, archive sessions, settings, themes, and resource viewers | Core, Gui.Abstractions |
 | `src/NeoXtractor.Gui.Abstractions` | `IGameUiExtension` and desktop-facing contracts | Core, with Avalonia as a package dependency |
-| `src/NeoXtractor.Plugin/{EggyParty,Generic,Hpma,IdentityV,InflaNew,LifeAfter,OmyOmrc,Smc,Wj}` | Nine headless game plugins: game definitions, config defaults, and supported game-specific extensions | Core, inherited from the plugin build props |
+| `src/NeoXtractor.Plugin/{EggyParty,Generic,Hpma,IdentityV,InflaNew,LifeAfter,OmyOmrc,Smc,Stzb,Wj}` | Ten headless game plugins: game definitions, config defaults, and supported game-specific extensions | Core, inherited from the plugin build props |
 | `src/NeoXtractor.Plugin/IdentityV.Ui` | Identity V desktop extension and path-mapping UI | IdentityV, Gui.Abstractions, and the inherited Core reference |
 
 Both hosts use `ReferenceOutputAssembly=false` for build-order
@@ -209,6 +209,9 @@ smallest useful extraction within the current solution.
   once, then the generic parser if needed. With no game-specific parser,
   it uses only the generic parser.
 - Use `INpkExtension` for game-specific NPK indexes, path lookup, and wrappers.
+  Register an `INpkExtensionFactory` for a selected profile that needs
+  per-archive state, such as the STZB resource manifest. Final decoded
+  views retain their source and skip further probing.
   Core owns bounds checks and the shared wrapper loop in `PayloadPipeline`.
   After NONE, try WPK containers before common compression layers.
   NPK game wrappers run after those layers. Restart after each successful

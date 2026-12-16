@@ -12,7 +12,7 @@ public static class NpkPayloadProcessing
     {
         entry.ResetLayers();
         string? outputFilename = null;
-        var encrypted = false;
+        var finished = false;
 
         bool TryGameLayer(ArchiveEntry current, string path)
         {
@@ -22,20 +22,27 @@ public static class NpkPayloadProcessing
                 return false;
             }
 
+            if (layer.IsDecodedView)
+            {
+                current.SourceData = current.Data;
+                current.HasDecodedView = true;
+                current.SourceExtension = Path.GetExtension(path).TrimStart('.');
+                finished = true;
+            }
             current.Data = layer.Data;
             outputFilename = layer.OutputFilename ?? outputFilename;
             if (layer.IsEncrypted)
             {
-                encrypted = true;
+                finished = true;
                 current.DataFlags |= ArchiveEntryDataFlags.Encrypted;
                 return false;
             }
             current.UnwrapLayers.Add(layer.Name);
-            return true;
+            return !layer.IsDecodedView;
         }
 
         PayloadPipeline.Unwrap(entry, entryPath, afterCompression: unwrap is null ? null : TryGameLayer);
-        if (!encrypted)
+        if (!finished)
         {
             PayloadPipeline.ProcessFormat(entry);
             if (entry.HasDecodedView && Path.GetExtension(entryPath) is { Length: > 1 } extension)
@@ -48,6 +55,10 @@ public static class NpkPayloadProcessing
             entry.Filename = outputFilename;
             entry.Extension = Path.GetExtension(outputFilename).TrimStart('.');
             entry.Category = Detection.GetFileCategory(entry.Extension);
+            if (finished && entry.HasDecodedView && entry.SourceExtension.Length == 0)
+            {
+                entry.SourceExtension = entry.Extension;
+            }
         }
         Log.Debug($"Entry {entry.Filename}: {entry.Category}");
     }
