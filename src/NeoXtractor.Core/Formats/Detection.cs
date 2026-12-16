@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Unicode;
 using System.Text.RegularExpressions;
 using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Infrastructure;
@@ -26,30 +27,14 @@ public static partial class Detection
         return SrtTiming().IsMatch(Encoding.Latin1.GetString(span));
     }
 
-    public static bool IsBinary(byte[] data)
-    {
-        // Normally text files don't contain null bytes.
-        var sample = Math.Min(4000, data.Length);
-        for (var i = 0; i < sample; i++)
-        {
-            if (data[i] == 0)
-            {
-                return true;
-            }
-        }
+    internal const int BinarySampleSize = 4000;
 
-        // Take a sample to check for binary data (strict UTF-8 decode).
-        try
-        {
-            var probeLen = Math.Min(2048, data.Length);
-            _ = new UTF8Encoding(false, throwOnInvalidBytes: true)
-                .GetString(data, 0, probeLen);
-        }
-        catch (DecoderFallbackException)
-        {
-            return true;
-        }
-        return false;
+    public static bool IsBinary(byte[] data) => IsBinary(data.AsSpan());
+
+    private static bool IsBinary(ReadOnlySpan<byte> data)
+    {
+        return data[..Math.Min(BinarySampleSize, data.Length)].Contains((byte)0) ||
+            !Utf8.IsValid(data[..Math.Min(2048, data.Length)]);
     }
 
     private static bool Contains(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> needle)
@@ -61,13 +46,27 @@ public static partial class Detection
         return haystack.IndexOf(needle) >= 0;
     }
 
-    private static string? GetBinaryExt(byte[] data)
+    internal static string? ScanTexture(ReadOnlySpan<byte> data, bool complete = true)
+    {
+        // These signatures exclude text subtitles and nested wrappers. Reuse normal detection
+        // so higher-priority markers, including the TGA footer, still win.
+        if (!data.StartsWith(AstcMagic) && !data.StartsWith("PVR"u8) && !(complete && data.StartsWith("CompBlks"u8)))
+        {
+            return null;
+        }
+        var ext = IsBinary(data) ? GetBinaryExt(data) : null;
+        return ext is "cbk" or "pvr" or "astc" ? ext : null;
+    }
+
+    private static ReadOnlySpan<byte> AstcMagic => [0x13, 0xAB, 0xA1, 0x5C];
+
+    private static string? GetBinaryExt(ReadOnlySpan<byte> data)
     {
         // NBS: the first three bytes stay below 0x80, the fourth byte is 0x00,
         // and the header mentions "loop" within the first 100 bytes.
         if (data.Length >= 100
             && data[0] < 0x80 && data[1] < 0x80 && data[2] < 0x80 && data[3] == 0x00
-            && Contains(data.AsSpan(0, 100), "loop"u8))
+            && Contains(data[..100], "loop"u8))
         {
             return "nbs";
         }
@@ -78,7 +77,7 @@ public static partial class Detection
         {
             return "pyc";
         }
-        if (StartsWith(data, 0x13, 0xAB, 0xA1, 0x5C))
+        if (data.StartsWith(AstcMagic))
         {
             return "astc";
         }
@@ -260,7 +259,7 @@ public static partial class Detection
         }
         // Faithful port: the Python original compares a 4-byte slice against a 5-byte
         // literal, so this branch never fires; kept for behaviour parity.
-        if (data.Length >= 0x3F && data.AsSpan(0x3B, 4).SequenceEqual(new byte[] { 0xC5, 0x00, 0x00, 0x80, 0x3F }))
+        if (data.Length >= 0x3F && data.Slice(0x3B, 4).SequenceEqual(new byte[] { 0xC5, 0x00, 0x00, 0x80, 0x3F }))
         {
             return "slpb";
         }
@@ -573,16 +572,10 @@ public static partial class Detection
         }
     }
 
-    private static bool StartsWith(byte[] data, params byte[] pattern)
-    {
-        if (data.Length < pattern.Length)
-        {
-            return false;
-        }
-        return data.AsSpan(0, pattern.Length).SequenceEqual(pattern);
-    }
+    private static bool StartsWith(ReadOnlySpan<byte> data, params ReadOnlySpan<byte> pattern) =>
+        data.StartsWith(pattern);
 
-    private static bool StartsWithAt(byte[] data, int offset, string ascii)
+    private static bool StartsWithAt(ReadOnlySpan<byte> data, int offset, string ascii)
     {
         if (offset < 0 || offset + ascii.Length > data.Length)
         {
@@ -598,9 +591,9 @@ public static partial class Detection
         return true;
     }
 
-    private static bool StartsWithAscii(byte[] data, string ascii) => StartsWithAt(data, 0, ascii);
+    private static bool StartsWithAscii(ReadOnlySpan<byte> data, string ascii) => StartsWithAt(data, 0, ascii);
 
-    private static bool SliceEqualsAscii(byte[] data, int offset, int length, string ascii)
+    private static bool SliceEqualsAscii(ReadOnlySpan<byte> data, int offset, int length, string ascii)
     {
         if (offset < 0 || length != ascii.Length || offset + length > data.Length)
         {

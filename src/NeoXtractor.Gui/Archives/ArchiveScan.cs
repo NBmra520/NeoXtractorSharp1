@@ -58,7 +58,7 @@ internal static class ArchiveScan
 
         var published = 0;
         var degree = Math.Clamp(Environment.ProcessorCount - 1, 1, 8);
-        ParallelEntryLoader.Load(reader, indices, degree, cancellationToken, retainData: !reader.CanReloadEntries, entry =>
+        ParallelEntryLoader.Scan(reader, indices, degree, cancellationToken, entry =>
         {
             RememberBipedHead(entry);
             if ((++published & 127) == 0)

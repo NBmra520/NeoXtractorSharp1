@@ -454,6 +454,13 @@ following as important architectural constraints:
   content filter requires. Preserve the full archive-order scan for
   readers requiring ordered decoding. Preview and export read other
   payloads on demand.
+- Use `ParallelEntryLoader.Scan` for the desktop list. Reloadable readers
+  implementing `IArchiveEntryScanner` may publish texture metadata with
+  `DataReleased` already set. Keep `Load` for callers that need the bytes
+  during publication. Never expose a rented buffer to the cache or a viewer.
+  The WPK scan still decompresses DTSZ frames and uses normal decoding when
+  external processors are active. Only untyped loose files without a
+  decoder can use the ASTC/PVR header probe.
 - `ArchiveScan` requests `Math.Clamp(Environment.ProcessorCount - 1, 1, 8)`
   workers. The loader limits effective concurrency to the pending work
   and reader capability. `ArchiveWorkBudget` groups parallel scans and

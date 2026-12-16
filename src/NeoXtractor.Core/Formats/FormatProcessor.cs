@@ -38,6 +38,9 @@ public static class FormatRegistry
     private static FormatProcessor[] _registered = [];
     private static IReadOnlyList<FormatProcessor>? _processors;
 
+    internal static bool HasOnlyBuiltInProcessor =>
+        GetAllProcessors() is [var processor] && ReferenceEquals(processor, BuiltIn);
+
     public static IReadOnlyList<FormatProcessor> GetAllProcessors()
     {
         if (Volatile.Read(ref _processors) is { } snapshot)

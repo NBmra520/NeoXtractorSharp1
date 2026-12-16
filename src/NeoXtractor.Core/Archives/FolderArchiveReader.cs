@@ -4,7 +4,7 @@ using NeoXtractor.Core.Plugins;
 
 namespace NeoXtractor.Core.Archives;
 
-public sealed class FolderArchiveReader : IIndexedArchiveReader, IRawEntrySource
+public sealed class FolderArchiveReader : IIndexedArchiveReader, IRawEntrySource, IArchiveEntryScanner
 {
     private readonly ILooseFileDecoder? _decoder;
     private readonly string _root;
@@ -57,32 +57,55 @@ public sealed class FolderArchiveReader : IIndexedArchiveReader, IRawEntrySource
 
     public ArchiveEntry ReadRaw(int index) => ReadEntry(index, decode: false);
 
-    private ArchiveEntry ReadEntry(int index, bool decode)
+    ArchiveEntry IArchiveEntryScanner.ScanEntry(int index) => ReadEntry(index, decode: true, scan: true);
+
+    private ArchiveEntry ReadEntry(int index, bool decode, bool scan = false)
     {
         var info = GetEntryInfo(index);
-        if (info.StoredLength > Array.MaxLength)
-        {
-            throw new IOException($"Resource exceeds the in-memory size limit: {info.Filename}");
-        }
-
-        var source = SharedFile.ReadAllBytes(_files[index].FullName);
         var extension = Path.GetExtension(info.Filename).TrimStart('.');
-        var result = decode ? _decoder?.Decode(info.Filename, source) : null;
-        var data = result?.Data ?? source;
         var entry = new ArchiveEntry
         {
             Filename = info.Filename,
             FileSignature = info.Signature,
-            FileLength = (uint)source.Length,
-            FileOriginalLength = (uint)data.Length,
-            Data = data,
-            SourceData = result is not null ? source : null,
             SourceExtension = extension,
-            HasDecodedView = result is not null,
             IsLooseFile = true,
             State = ArchiveEntryState.PrimaryLoad,
-            DataFlags = Detection.IsBinary(data) ? ArchiveEntryDataFlags.None : ArchiveEntryDataFlags.Text
         };
+
+        byte[] source;
+        using (var stream = SharedFile.OpenRead(_files[index].FullName, FileOptions.SequentialScan))
+        {
+            var length = stream.Length;
+            if (length > Array.MaxLength)
+            {
+                throw new IOException($"Resource exceeds the in-memory size limit: {info.Filename}");
+            }
+            entry.FileLength = (uint)length;
+            if (scan && _decoder is null && extension.Length == 0 && length > Detection.BinarySampleSize)
+            {
+                Span<byte> sample = stackalloc byte[Detection.BinarySampleSize];
+                if (RandomAccess.Read(stream.SafeFileHandle, sample, 0) == sample.Length &&
+                    Detection.ScanTexture(sample, complete: false) is { } texture)
+                {
+                    entry.FileOriginalLength = entry.FileLength;
+                    entry.Extension = texture;
+                    entry.Category = Detection.GetFileCategory(texture);
+                    entry.ReleaseData();
+                    return entry;
+                }
+            }
+
+            source = GC.AllocateUninitializedArray<byte>((int)length);
+            stream.ReadExactly(source);
+        }
+
+        var result = decode ? _decoder?.Decode(info.Filename, source) : null;
+        var data = result?.Data ?? source;
+        entry.FileOriginalLength = (uint)data.Length;
+        entry.Data = data;
+        entry.SourceData = result is not null ? source : null;
+        entry.HasDecodedView = result is not null;
+        entry.DataFlags = Detection.IsBinary(data) ? ArchiveEntryDataFlags.None : ArchiveEntryDataFlags.Text;
         if (result is not null)
         {
             entry.DataFlags |= result.Flags;

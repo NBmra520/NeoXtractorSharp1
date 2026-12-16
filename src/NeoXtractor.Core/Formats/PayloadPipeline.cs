@@ -34,6 +34,10 @@ internal static class PayloadPipeline
 
             if (beforeCompression?.Invoke(entry, context) == true)
             {
+                if (entry.DataReleased)
+                {
+                    return;
+                }
                 continue;
             }
 

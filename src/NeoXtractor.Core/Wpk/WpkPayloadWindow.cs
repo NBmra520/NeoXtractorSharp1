@@ -35,7 +35,8 @@ public static class WpkPayloadWindow
     }
 
     // Keep small records to one read. Large records probe only the header before reading the selected range.
-    internal static PayloadWindow Read(FileStream file, long offset, long payloadSize, long hdrSize, string name)
+    internal static void Read(FileStream file, long offset, long payloadSize, long hdrSize, string name,
+        Action<ReadOnlySpan<byte>> consume)
     {
         const int maxPrefetch = 1 << 20;
         var size = Math.Max(payloadSize + hdrSize, WpkConstants.MinEmbeddedHeaderSize);
@@ -49,7 +50,15 @@ public static class WpkPayloadWindow
                 throw new FileNotFoundException($"{name}: resource is missing or located in a different resource pack");
             }
 
-            return Resolve((position, count) =>
+            // An embedded body that fits in the prefetch can be consumed before returning the buffer.
+            var available = buffer.AsSpan(0, read);
+            if (EmbeddedRange(available, payloadSize) is { } range && range.Size <= read - range.Header)
+            {
+                consume(available.Slice(range.Header, (int)range.Size));
+                return;
+            }
+
+            var window = Resolve((position, count) =>
             {
                 var start = position - offset;
                 if (start >= 0 && count >= 0 && count <= read - start)
@@ -64,6 +73,7 @@ public static class WpkPayloadWindow
                 var actual = ReadInto(file, position, data);
                 return actual == data.Length ? data : data[..actual];
             }, offset, payloadSize, hdrSize);
+            consume(window.Payload);
         }
         finally
         {
@@ -86,24 +96,28 @@ public static class WpkPayloadWindow
         return read;
     }
 
+    private static (int Header, long Size)? EmbeddedRange(ReadOnlySpan<byte> head, long payloadSize)
+    {
+        if (head.Length < WpkConstants.MinEmbeddedHeaderSize || !head.StartsWith(WpkConstants.EmbeddedMagic))
+        {
+            return null;
+        }
+        var header = BinaryPrimitives.ReadUInt16LittleEndian(head[EmbeddedHdrOff..]);
+        var size = BinaryPrimitives.ReadUInt32LittleEndian(head[EmbeddedSizeOff..]);
+        return header is >= 8 and <= MaxWrapperHeader ? (header, size == 0 ? (uint)payloadSize : size) : null;
+    }
+
     public static PayloadWindow Resolve(Func<long, int, byte[]> read, long fileOffset, long payloadSize, long hdrSize)
     {
         byte[] Take(long offset, long length) => length <= 0 ? [] : read(fileOffset + offset, (int)length);
 
         var head = Take(0, WpkConstants.MinEmbeddedHeaderSize);
-        if (head.Length >= WpkConstants.MinEmbeddedHeaderSize
-            && head.AsSpan(0, 4).SequenceEqual(WpkConstants.EmbeddedMagic))
+        if (EmbeddedRange(head, payloadSize) is { } range)
         {
-            var innerHdr = BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(EmbeddedHdrOff, 2));
-            var innerSize = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(EmbeddedSizeOff, 4));
-            if (innerHdr is >= 8 and <= MaxWrapperHeader)
+            var body = Take(range.Header, range.Size);
+            if (body.Length == range.Size)
             {
-                var size = innerSize != 0 ? innerSize : (uint)payloadSize;
-                var body = Take(innerHdr, size);
-                if (body.Length == size)
-                {
-                    return new PayloadWindow(body, innerHdr, "embedded");
-                }
+                return new PayloadWindow(body, range.Header, "embedded");
             }
         }
 

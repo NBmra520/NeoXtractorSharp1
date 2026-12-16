@@ -100,17 +100,24 @@ public static class WpkDecryption
     /// Decode one payload using the WPD1 stage-1 rules.
     /// Returns (decodedBody, tag) on success, or null for unsupported variants.
     /// </summary>
-    public static (byte[] Body, int Tag)? DecodePayloadStage1(byte[] payload, bool skipHeaderDecode = false)
+    public static (byte[] Body, int Tag)? DecodePayloadStage1(byte[] payload, bool skipHeaderDecode = false) =>
+        DecodePayloadStage1(payload.AsSpan(), skipHeaderDecode);
+
+    private static (byte[] Body, int Tag)? DecodePayloadStage1(ReadOnlySpan<byte> payload, bool skipHeaderDecode)
     {
         if (payload.Length < 8)
         {
             return null;
         }
 
-        var tag = BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(0, 2));
+        var tag = BinaryPrimitives.ReadUInt16LittleEndian(payload[..2]);
         var p = payload[2];
         var t = payload[3];
-        var body = payload[8..];
+        if (tag is not (0x4341 or 0x4350 or 0x4358))
+        {
+            return null;
+        }
+        var body = payload[8..].ToArray();
         var bodyLen = (ulong)body.Length;
 
         ulong prefixLen;
@@ -139,13 +146,9 @@ public static class WpkDecryption
                 XorOffset(body, done, remain, seed);
             }
         }
-        else if (tag == 0x4358)
-        {
-            XorLinear(body, prefixLen, seed);
-        }
         else
         {
-            return null;
+            XorLinear(body, prefixLen, seed);
         }
 
         if (!skipHeaderDecode)
@@ -159,19 +162,21 @@ public static class WpkDecryption
     public static (byte[] Data, bool Decoded, int? Tag) TryDecodePayloadStage1(
         byte[] payload, string context = "", bool skipHeaderDecode = false)
     {
+        var result = TryDecodeBody(payload, context, skipHeaderDecode);
+        return result is { } decoded ? (decoded.Body, true, decoded.Tag) : (payload, false, null);
+    }
+
+    internal static (byte[] Body, int Tag)? TryDecodeBody(
+        ReadOnlySpan<byte> payload, string context, bool skipHeaderDecode = false)
+    {
         try
         {
-            var result = DecodePayloadStage1(payload, skipHeaderDecode);
-            if (result is null)
-            {
-                return (payload, false, null);
-            }
-            return (result.Value.Body, true, result.Value.Tag);
+            return DecodePayloadStage1(payload, skipHeaderDecode);
         }
         catch (Exception exc)
         {
             Log.Debug($"WPD1 stage1 failed{(context.Length > 0 ? " for " + context : "")}: {exc.Message}");
-            return (payload, false, null);
+            return null;
         }
     }
 }

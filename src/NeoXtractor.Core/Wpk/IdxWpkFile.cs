@@ -10,7 +10,7 @@ namespace NeoXtractor.Core.Wpk;
 /// Reader for SKPW IDX + WPK packages and standalone FKPW WPK files.
 /// Ported from core/wpk/wpk_file.py.
 /// </summary>
-public sealed class IdxWpkFile : IPathMappedArchive
+public sealed class IdxWpkFile : IPathMappedArchive, IArchiveEntryScanner
 {
     private readonly Dictionary<uint, FileStream?> _wpkCache = [];
     private readonly Dictionary<string, FileStream?> _altHandleCache = [];
@@ -387,7 +387,11 @@ public sealed class IdxWpkFile : IPathMappedArchive
     /// package handles are only opened under the resolver locks and all payload
     /// reads are positional.
     /// </summary>
-    public ArchiveEntry DecodeEntry(int index)
+    public ArchiveEntry DecodeEntry(int index) => DecodeEntry(index, scan: false);
+
+    ArchiveEntry IArchiveEntryScanner.ScanEntry(int index) => DecodeEntry(index, scan: true);
+
+    private ArchiveEntry DecodeEntry(int index, bool scan)
     {
         if (_cache.Find(index) is { IsSynthetic: true } cached)
         {
@@ -398,7 +402,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
         var entry = new ArchiveEntry(record);
         try
         {
-            LoadEntryData(entry, record);
+            LoadEntryData(entry, record, scan);
         }
         catch (FileNotFoundException)
         {
@@ -463,12 +467,14 @@ public sealed class IdxWpkFile : IPathMappedArchive
         entry.State = ArchiveEntryState.Cached;
     }
 
-    private void LoadEntryData(ArchiveEntry entry, WpkIndexRecord record)
+    private void LoadEntryData(ArchiveEntry entry, WpkIndexRecord record, bool scan)
     {
         var pkgId = record.PkgId;
-        byte[] payload;
+        var slot = Mode == "idx" && WpkPathResolver.IsSlotFilePkg(pkgId);
+        var stage1Context = $"{entry.Filename} pkg={pkgId} source={(slot ? "slot_file" : Mode)}";
+        var decoded = false;
 
-        if (Mode == "idx" && WpkPathResolver.IsSlotFilePkg(pkgId))
+        if (slot)
         {
             var rawData = _slotFileResolver.ReadSlotFileData(record);
             if (rawData is null)
@@ -487,7 +493,9 @@ public sealed class IdxWpkFile : IPathMappedArchive
             var window = WpkPayloadWindow.Resolve(
                 (absOff, length) => Slice(rawData, (int)absOff, length),
                 0, payloadSize, record.HdrSize);
-            payload = window.Payload;
+            var result = _payloadProcessor.DecodeSlotPayloadAuto(window.Payload, stage1Context);
+            decoded = result.Decoded;
+            entry.Data = decoded ? result.Data : window.Payload;
         }
         else
         {
@@ -503,34 +511,34 @@ public sealed class IdxWpkFile : IPathMappedArchive
             {
                 payloadSize = Math.Max(0, entry.FileLength - hdrSize);
             }
-            var window = WpkPayloadWindow.Read(handle, entry.FileOffset, payloadSize, hdrSize, entry.Filename);
-            if (window.Payload.Length == 0)
+            WpkPayloadWindow.Read(handle, entry.FileOffset, payloadSize, hdrSize, entry.Filename, payload =>
             {
-                throw new EndOfStreamException(
-                    $"Failed to read entry data: expected {payloadSize} bytes, got 0");
-            }
-            if (window.Payload.Length < payloadSize)
-            {
-                Log.Warning($"Short payload for {entry.Filename} pkg={pkgId}: expected {payloadSize}, got {window.Payload.Length}");
-            }
-            payload = window.Payload;
+                if (payload.IsEmpty)
+                {
+                    throw new EndOfStreamException($"Failed to read entry data: expected {payloadSize} bytes, got 0");
+                }
+                if (payload.Length < payloadSize)
+                {
+                    Log.Warning($"Short payload for {entry.Filename} pkg={pkgId}: expected {payloadSize}, got {payload.Length}");
+                }
+                var result = WpkDecryption.TryDecodeBody(payload, stage1Context);
+                decoded = result.HasValue;
+                entry.Data = result?.Body ?? payload.ToArray();
+            });
         }
 
-        var source = entry.IsLooseFile ? "slot_file" : Mode;
-        var stage1Context = $"{entry.Filename} pkg={pkgId} source={source}";
-        byte[] processed;
-        bool decoded;
-        if (entry.IsLooseFile)
+        if (scan && !entry.IsLooseFile && FormatRegistry.HasOnlyBuiltInProcessor)
         {
-            (processed, decoded, _, _) = _payloadProcessor.DecodeSlotPayloadAuto(payload, stage1Context);
+            _payloadProcessor.UnwrapForScan(entry, stage1Context);
+            if (entry.DataReleased)
+            {
+                return;
+            }
         }
         else
         {
-            (processed, decoded, _) = WpkDecryption.TryDecodePayloadStage1(payload, stage1Context, skipHeaderDecode: false);
+            _payloadProcessor.UnwrapNestedPayloads(entry, stage1Context);
         }
-
-        entry.Data = decoded ? processed : payload;
-        _payloadProcessor.UnwrapNestedPayloads(entry, stage1Context);
 
         entry.FileLength = (uint)entry.Data.Length;
         entry.FileOriginalLength = (uint)entry.Data.Length;
