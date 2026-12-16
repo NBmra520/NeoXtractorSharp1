@@ -11,19 +11,20 @@ public sealed class StzbPlugin : GamePlugin, INpkExtensionFactory, ILooseFileDec
     public StzbPlugin()
     {
         RegisterCapability<INpkExtensionFactory>(this);
-        RegisterCapability<IArchiveProvider>(new StzbApkProvider());
         RegisterCapability<ILooseFileDecoder>(this);
         RegisterCapability<IMeshParser>(new StzbMeshParser());
     }
 
     public override string GameId => "stzb";
-    public override string DisplayName => "率土之滨 (Infinite Borders)";
+    public override string DisplayName => "Infinite Borders";
 
     public override GameConfig CreateConfig() => new() { Name = DisplayName, GameId = GameId };
 
     public INpkExtension Create(string filePath) => new StzbPackage(StzbPaths.Load(filePath));
 
     public bool CanDecodeConcurrently => true;
+
+    public bool CanOpenFile(ReadOnlySpan<byte> magic) => magic.StartsWith("MZ"u8);
 
     public LooseFileResult? Decode(string relativePath, byte[] source)
     {

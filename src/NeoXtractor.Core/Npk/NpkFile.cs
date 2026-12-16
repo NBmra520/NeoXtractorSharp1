@@ -21,8 +21,7 @@ public sealed class NpkFile : IIndexedArchiveReader
     private static readonly Lazy<INpkExtension[]> Extensions = new(() =>
         GamePlugins.Capabilities<INpkExtension>().ToArray());
 
-    private readonly Stream _stream;
-    private readonly Lock? _streamGate;
+    private readonly FileStream _stream;
     private readonly INpkExtension? _extension;
     private readonly Lock _statefulDecodeGate = new();
     private Arc4? _arcKey;
@@ -74,41 +73,17 @@ public sealed class NpkFile : IIndexedArchiveReader
     }
 
     internal NpkFile(string filePath, NpkReadOptions? options, INpkExtension? extension)
-        : this(filePath, SharedFile.OpenRead(filePath), null, options, extension)
-    {
-    }
-
-    /// <summary>Owns the seekable entry stream. Siblings sharing a container must use the same read lock.</summary>
-    public static NpkFile OpenEmbedded(string name, Stream stream, Lock readLock, INpkExtension extension)
-    {
-        if (readLock is null)
-        {
-            throw new ArgumentNullException(nameof(readLock));
-        }
-
-        lock (readLock)
-        {
-            return new NpkFile(name, stream, readLock, null, extension);
-        }
-    }
-
-    private NpkFile(string filePath, Stream stream, Lock? readLock, NpkReadOptions? options, INpkExtension? extension)
     {
         FilePath = filePath;
         Options = options ?? new NpkReadOptions();
+        _extension = extension;
 
         Log.Info($"Opening NPK file: {filePath}");
 
-        _stream = stream;
-        _streamGate = readLock;
-        _extension = extension;
+        _stream = SharedFile.OpenRead(filePath);
 
         try
         {
-            if (!stream.CanRead || !stream.CanSeek)
-            {
-                throw new InvalidDataException($"NPK requires a seekable source: {filePath}");
-            }
             ReadHeader();
             ReadIndices();
         }
@@ -314,7 +289,7 @@ public sealed class NpkFile : IIndexedArchiveReader
         var indexData = new byte[FileCount * InfoSize];
         _stream.Position = IndexOffset;
         _stream.ReadExactly(indexData);
-        var companionNames = _streamGate is null && FileType == NpkFileType.Nxpk
+        var companionNames = FileType == NpkFileType.Nxpk
             ? NpkNameSidecar.Read(FilePath, indexData, FileCount)
             : [];
         if (FileType == NpkFileType.Expk)
@@ -503,17 +478,7 @@ public sealed class NpkFile : IIndexedArchiveReader
 
     private void ReadPayloadAt(long offset, byte[] buffer)
     {
-        if (_streamGate is not null)
-        {
-            lock (_streamGate)
-            {
-                _stream.Position = offset;
-                _stream.ReadExactly(buffer);
-            }
-            return;
-        }
-
-        var handle = ((FileStream)_stream).SafeFileHandle;
+        var handle = _stream.SafeFileHandle;
         var total = 0;
         while (total < buffer.Length)
         {

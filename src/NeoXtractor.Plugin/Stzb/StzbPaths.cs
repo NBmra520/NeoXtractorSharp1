@@ -6,7 +6,7 @@ namespace NeoXtractor.Plugin.Stzb;
 
 internal static class StzbPaths
 {
-    public const string Manifest = "_all_res_file.bin";
+    private const string Manifest = "_all_res_file.bin";
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     public static IReadOnlyDictionary<uint, string> Load(string archive)
@@ -26,7 +26,7 @@ internal static class StzbPaths
         return Read(stream);
     }
 
-    public static IReadOnlyDictionary<uint, string> Read(Stream stream)
+    private static IReadOnlyDictionary<uint, string> Read(Stream stream)
     {
         using var reader = new BinaryReader(stream, Utf8, leaveOpen: true);
         var count = reader.ReadUInt32();

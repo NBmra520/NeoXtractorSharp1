@@ -107,11 +107,11 @@ When several files in one export share an output path, the last one in export or
 | `infla_res` | Infinite Lagrange - Res | `InflaNew` |
 | `omy_omrc` | Onmyoji | `OmyOmrc` |
 | `smc` | Super Mecha Champions | `Smc` |
-| `stzb` | Infinite Borders (率土之滨) | `Stzb` |
+| `stzb` | Infinite Borders | `Stzb` |
 | `wj` | Westward Journey | `Wj` |
 | `generic` | Generic fallback | `Generic` |
 
-Open a G10 APK or a standalone NPK with `--game stzb`. For standalone packages keep `res/_all_res_file.bin` or `_all_res_file.bin` next to the NPK to restore known paths. APK export groups entries by package. Use `--filter "assembly/*"` for game assemblies and `--filter "runtime/*"` for runtime libraries. Use `--raw` to keep the original DLL bytes after NPK decompression. Convert models with `mesh model.mesh --game stzb --format gltf`.
+Open an NPK with `--game stzb`. Use `assembly.npk` for game assemblies and `runtime.npk` for runtime libraries. Keep `res/_all_res_file.bin` or `_all_res_file.bin` next to the NPK to restore known paths. Use `--raw` to keep the original DLL bytes after NPK decompression. Convert models with `mesh model.mesh --game stzb --format gltf`.
 
 Pass a folder to `info`, `list` or `extract`. Without a loose-file decoder, entries retain their original bytes. With `infla_new`, you can also open a single loose resource. The `infla_res` folder profile remains available. Use `--raw` to export original bytes. Loose files bypass decoding in raw mode, including damaged packed scripts.
 

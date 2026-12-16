@@ -107,11 +107,11 @@ neoxtractor-cli selftest --vectors vectors.json
 | `infla_res` | Infinite Lagrange - Res（果てなきラグランジュ） | `InflaNew` |
 | `omy_omrc` | Onmyoji（陰陽師） | `OmyOmrc` |
 | `smc` | Super Mecha Champions（機動都市アルファ） | `Smc` |
-| `stzb` | 率土之濱（Infinite Borders） | `Stzb` |
+| `stzb` | Infinite Borders | `Stzb` |
 | `wj` | Westward Journey（西遊記） | `Wj` |
 | `generic` | 汎用フォールバック | `Generic` |
 
-`--game stzb` で G10 APK または単体の NPK を開けます。単体の場合は NPK と同じディレクトリに `res/_all_res_file.bin` または `_all_res_file.bin` を置くと既知のパスを復元できます。APK はパッケージごとに出力します。`--filter "assembly/*"` でゲームのアセンブリ、`--filter "runtime/*"` でランタイムを抽出できます。`--raw` は NPK 展開直後の DLL を保持します。モデルの変換には `mesh model.mesh --game stzb --format gltf` を使用します。
+`--game stzb` で NPK を開けます。ゲームのアセンブリは `assembly.npk`、ランタイムは `runtime.npk` にあります。NPK と同じディレクトリに `res/_all_res_file.bin` または `_all_res_file.bin` を置くと既知のパスを復元できます。`--raw` は NPK 展開直後の DLL を保持します。モデルの変換には `mesh model.mesh --game stzb --format gltf` を使用します。
 
 `info`、`list`、`extract` でフォルダーを開けます。デコーダーがない場合は元のデータを保持します。`infla_new` は単一ファイルにも対応し、既存の `infla_res` も利用できます。`--raw` で元のデータを出力します。
 

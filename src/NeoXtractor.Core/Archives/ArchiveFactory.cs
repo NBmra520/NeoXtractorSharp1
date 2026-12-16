@@ -83,7 +83,7 @@ public static class ArchiveFactory
             return selected;
         }
 
-        if (plugin?.GetCapability<ILooseFileDecoder>() is { } decoder)
+        if (plugin?.GetCapability<ILooseFileDecoder>() is { } decoder && decoder.CanOpenFile(magic))
         {
             return new FolderArchiveReader(new FileInfo(path), decoder);
         }
