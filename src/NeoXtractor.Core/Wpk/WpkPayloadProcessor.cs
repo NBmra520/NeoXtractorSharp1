@@ -20,8 +20,11 @@ public sealed class WpkPayloadProcessor
         }
         try
         {
-            var unpacked = Decompression.ZstdDecompress(data[4..]);
-            Log.Debug($"DTSZ unpacked: {context} in={data.Length} out={unpacked.Length}");
+            var unpacked = Decompression.ZstdDecompress(data.AsSpan(4));
+            if (Log.IsDebugEnabled)
+            {
+                Log.Debug($"DTSZ unpacked: {context} in={data.Length} out={unpacked.Length}");
+            }
             return (unpacked, true);
         }
         catch (Exception exc)
@@ -38,7 +41,10 @@ public sealed class WpkPayloadProcessor
             return (data, false);
         }
         var stripped = data[4..];
-        Log.Debug($"ENON header stripped: {context} in={data.Length} out={stripped.Length}");
+        if (Log.IsDebugEnabled)
+        {
+            Log.Debug($"ENON header stripped: {context} in={data.Length} out={stripped.Length}");
+        }
         return (stripped, true);
     }
 

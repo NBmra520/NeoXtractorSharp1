@@ -7,6 +7,7 @@ internal sealed class ArchiveEntryTree
     private readonly HashSet<string> _open = new(StringComparer.Ordinal);
     private readonly HashSet<string> _closedDuringSearch = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ArchiveDirectoryRow> _directories = new(StringComparer.Ordinal);
+    private readonly List<ArchiveDirectoryRow> _parentsFirst = [];
     private ArchiveDirectoryRow _root = new("", "", 0);
     private string _search = string.Empty;
 
@@ -14,57 +15,109 @@ internal sealed class ArchiveEntryTree
     {
         _open.Clear();
         _closedDuringSearch.Clear();
-        Rebuild([], string.Empty);
+        _search = string.Empty;
+        ClearIndex();
     }
 
-    public void Rebuild(IEnumerable<EntryRow> files, string search)
+    public void ClearIndex()
+    {
+        _directories.Clear();
+        _parentsFirst.Clear();
+        _root = new ArchiveDirectoryRow("", "", 0);
+    }
+
+    public void Refresh(List<EntryRow> rows, string search, bool pathsChanged)
     {
         if (_search != search)
         {
             _closedDuringSearch.Clear();
+            _search = search;
         }
-        _search = search;
-        _directories.Clear();
-        _root = new ArchiveDirectoryRow("", "", 0);
-        foreach (var file in files)
+        if (pathsChanged)
+        {
+            BuildIndex(rows);
+        }
+
+        // Children are created after their parents, so a single reverse pass propagates matches.
+        for (var i = _parentsFirst.Count - 1; i >= 0; i--)
+        {
+            var folder = _parentsFirst[i];
+            folder.HasMatches = folder.Files.Exists(static file => file.IsVisible)
+                || folder.Directories.Exists(static child => child.HasMatches);
+            if (folder.HasMatches)
+            {
+                folder.IsExpanded = IsExpanded(folder.Path);
+            }
+        }
+    }
+
+    private void BuildIndex(List<EntryRow> rows)
+    {
+        ClearIndex();
+        foreach (var file in rows)
         {
             var nameHasPath = file.DisplayName.AsSpan().IndexOfAny('/', '\\') >= 0;
-            var sourcePath = nameHasPath ? file.DisplayName : file.IndexedName;
-            if (sourcePath.AsSpan().IndexOfAny('/', '\\') < 0)
+            var source = nameHasPath ? file.DisplayName : file.IndexedName;
+            if (!nameHasPath && source.AsSpan().IndexOfAny('/', '\\') < 0)
             {
                 file.SetTreeDisplay(file.DisplayName, 0);
                 _root.Files.Add(file);
                 continue;
             }
 
-            var parts = sourcePath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+            var path = source.Replace('\\', '/').AsSpan().Trim('/');
             var directory = _root;
             var depth = 0;
-            for (var i = 0; i + 1 < parts.Length; i++)
+            var lookup = _directories.GetAlternateLookup<ReadOnlySpan<char>>();
+            var normalized = true;
+            var start = 0;
+            int offset;
+            while ((offset = path[start..].IndexOf('/')) >= 0)
             {
-                var part = parts[i];
-                if (part == ".")
+                var part = path.Slice(start, offset);
+                var end = start + offset;
+                start = end + 1;
+                if (part.IsEmpty || part.SequenceEqual("."))
                 {
+                    normalized = false;
                     continue;
                 }
-                if (!directory.Directories.TryGetValue(part, out var child))
+
+                var key = normalized ? path[..end] :
+                    directory.Path.Length == 0 ? part : $"{directory.Path}/{part}";
+                if (!lookup.TryGetValue(key, out var child))
                 {
-                    var path = directory.Path.Length == 0 ? part : $"{directory.Path}/{part}";
-                    child = new ArchiveDirectoryRow(part, path, depth) { IsExpanded = IsExpanded(path) };
-                    directory.Directories.Add(part, child);
-                    _directories.Add(path, child);
+                    var fullName = key.ToString();
+                    child = new ArchiveDirectoryRow(part.ToString(), fullName, depth);
+                    _directories.Add(fullName, child);
+                    _parentsFirst.Add(child);
+                    directory.Directories.Add(child);
                 }
                 directory = child;
                 depth++;
             }
 
-            var name = nameHasPath && parts.Length != 0 ? parts[^1] : file.DisplayName;
+            var name = nameHasPath && !path.IsEmpty ? path[start..].ToString() : file.DisplayName;
             file.SetTreeDisplay(name, depth);
             directory.Files.Add(file);
         }
+
+        SortChildren(_root);
+        foreach (var folder in _parentsFirst)
+        {
+            SortChildren(folder);
+        }
+
+        static void SortChildren(ArchiveDirectoryRow parent) =>
+            parent.Directories.Sort(static (left, right) =>
+            {
+                var order = StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
+                return order != 0 ? order : StringComparer.Ordinal.Compare(left.Name, right.Name);
+            });
     }
 
-    public ArchiveDirectoryRow? FindDirectory(string path) => _directories.GetValueOrDefault(path);
+    public ArchiveDirectoryRow? FindDirectory(string path) =>
+        _directories.GetValueOrDefault(path) is { HasMatches: true } folder ? folder : null;
 
     public bool SetExpanded(ArchiveDirectoryRow folder, bool expanded)
     {
@@ -97,43 +150,49 @@ internal sealed class ArchiveEntryTree
         return true;
     }
 
-    public List<object> VisibleItems()
+    public List<object> VisibleItems(int matches)
     {
-        var items = new List<object>();
-        var pending = new Stack<object>();
-        AddChildren(_root);
-        while (pending.TryPop(out var item))
+        var items = new List<object>(Math.Min(matches, _root.Files.Count) + _root.Directories.Count);
+        var pending = new Stack<(ArchiveDirectoryRow Folder, int NextChild)>();
+        pending.Push((_root, 0));
+        while (pending.TryPop(out var frame))
         {
-            items.Add(item);
-            if (item is ArchiveDirectoryRow { IsExpanded: true } folder)
+            var (folder, index) = frame;
+            if (index < folder.Directories.Count)
             {
-                AddChildren(folder);
+                var child = folder.Directories[index];
+                pending.Push((folder, index + 1));
+                if (child.HasMatches)
+                {
+                    items.Add(child);
+                    if (child.IsExpanded)
+                    {
+                        pending.Push((child, 0));
+                    }
+                }
+                continue;
+            }
+
+            foreach (var file in folder.Files)
+            {
+                if (file.IsVisible)
+                {
+                    items.Add(file);
+                }
             }
         }
         return items;
-
-        void AddChildren(ArchiveDirectoryRow folder)
-        {
-            for (var i = folder.Files.Count - 1; i >= 0; i--)
-            {
-                pending.Push(folder.Files[i]);
-            }
-            foreach (var child in folder.Directories.Values.OrderByDescending(row => row.Name, StringComparer.OrdinalIgnoreCase)
-                         .ThenByDescending(row => row.Name, StringComparer.Ordinal))
-            {
-                pending.Push(child);
-            }
-        }
     }
 
     public List<EntryRow> SelectedFiles(IEnumerable<object> selection)
     {
         var files = new HashSet<EntryRow>();
+        var visited = new HashSet<ArchiveDirectoryRow>();
         foreach (var item in selection)
         {
-            if (item is EntryRow file)
+            if (item is EntryRow selected)
             {
-                files.Add(file);
+                files.Add(selected);
                 continue;
             }
             if (item is not ArchiveDirectoryRow folder || FindDirectory(folder.Path) is not { } current)
@@ -145,10 +204,23 @@ internal sealed class ArchiveEntryTree
             pending.Push(current);
             while (pending.TryPop(out var directory))
             {
-                files.UnionWith(directory.Files);
-                foreach (var child in directory.Directories.Values)
+                if (!visited.Add(directory))
                 {
-                    pending.Push(child);
+                    continue;
+                }
+                foreach (var file in directory.Files)
+                {
+                    if (file.IsVisible)
+                    {
+                        files.Add(file);
+                    }
+                }
+                foreach (var child in directory.Directories)
+                {
+                    if (child.HasMatches)
+                    {
+                        pending.Push(child);
+                    }
                 }
             }
         }

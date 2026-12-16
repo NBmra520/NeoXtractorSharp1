@@ -91,6 +91,8 @@ internal sealed class ArchiveListViewModel : INotifyPropertyChanged
 
     public IReadOnlyList<EntryRow> Matches => _matches;
 
+    public bool RequiresContent => _filter.RequiresContent;
+
     public bool NeedsContentToFilter(EntryRow row) =>
         row.Entry is null && _filter.NeedsContent(row);
 
@@ -100,11 +102,15 @@ internal sealed class ArchiveListViewModel : INotifyPropertyChanged
     public void SetEntries(IArchiveReader? archive, GameConfig? config)
     {
         _rows.Clear();
+        _matches.Clear();
+        _tree.ClearIndex();
         if (archive is null)
         {
             return;
         }
 
+        _rows.EnsureCapacity(archive.FileCount);
+        _matches.EnsureCapacity(archive.FileCount);
         foreach (var handle in archive.EnumerateEntries())
         {
             var info = handle.Info;
@@ -152,8 +158,10 @@ internal sealed class ArchiveListViewModel : INotifyPropertyChanged
     public void Refresh(IReadOnlySet<ArchiveEntry>? bipedHeadEntries)
     {
         _matches.Clear();
+        var pathsChanged = false;
         foreach (var row in _rows)
         {
+            pathsChanged |= row.TreePathChanged;
             var hasBipedHead = _filter.RequiresBipedHead && row.Entry is { } entry && bipedHeadEntries?.Contains(entry) == true;
             row.IsVisible = _filter.IsVisible(row, hasBipedHead);
             if (row.IsVisible)
@@ -162,10 +170,10 @@ internal sealed class ArchiveListViewModel : INotifyPropertyChanged
             }
         }
 
-        _tree.Rebuild(_matches, _filter.FilterString);
+        _tree.Refresh(_rows, _filter.FilterString, pathsChanged);
     }
 
-    public List<object> VisibleItems() => _tree.VisibleItems();
+    public List<object> VisibleItems() => _tree.VisibleItems(_matches.Count);
 
     public List<EntryRow> SelectedFiles(IEnumerable<object> selection) => _tree.SelectedFiles(selection);
 

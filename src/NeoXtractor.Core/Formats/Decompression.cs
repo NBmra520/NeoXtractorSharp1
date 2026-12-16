@@ -64,10 +64,20 @@ public static class Decompression
         return output;
     }
 
-    public static byte[] ZstdDecompress(byte[] data)
+    public static byte[] ZstdDecompress(byte[] data) => ZstdDecompress(data.AsSpan());
+
+    internal static byte[] ZstdDecompress(ReadOnlySpan<byte> data)
     {
-        var decompressor = new ZstdSharp.Decompressor();
-        return decompressor.Unwrap(data).ToArray();
+        var size = ZstdSharp.Decompressor.GetDecompressedSize(data);
+        if (size > (ulong)Array.MaxLength)
+        {
+            throw new InvalidDataException($"Zstandard output is too large for a single buffer: {size} bytes.");
+        }
+
+        using var decompressor = new ZstdSharp.Decompressor();
+        var output = GC.AllocateUninitializedArray<byte>((int)size);
+        var written = decompressor.Unwrap(data, output);
+        return written == output.Length ? output : output[..written];
     }
 
     public static byte[] StripNoneWrapper(byte[] data)

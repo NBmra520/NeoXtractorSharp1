@@ -20,6 +20,8 @@ public sealed class ArchiveEntryFilter
 
     public bool MeshBipedHead { get; set; }
 
+    internal bool RequiresContent => RequiresBipedHead || IncludeBinary != IncludeText;
+
     internal bool RequiresBipedHead => FilterType == ArchiveEntryCategories.Mesh && MeshBipedHead;
 
     public bool IsVisible(EntryRow row) =>
@@ -31,7 +33,7 @@ public sealed class ArchiveEntryFilter
 
     internal bool NeedsContent(EntryRow row)
     {
-        if ((!IncludeSlot && row.IndexedLooseFile) || !MatchesPathAndCategory(row))
+        if (!RequiresContent || (!IncludeSlot && row.IndexedLooseFile) || !MatchesPathAndCategory(row))
         {
             return false;
         }
@@ -75,7 +77,8 @@ public sealed class ArchiveEntryFilter
     {
         if (FilterString.Length > 0 &&
             !row.DisplayName.Contains(FilterString, StringComparison.OrdinalIgnoreCase) &&
-            !row.IndexedName.Contains(FilterString, StringComparison.OrdinalIgnoreCase))
+            (ReferenceEquals(row.DisplayName, row.IndexedName) ||
+             !row.IndexedName.Contains(FilterString, StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }

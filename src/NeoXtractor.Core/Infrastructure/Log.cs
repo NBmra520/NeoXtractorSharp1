@@ -17,7 +17,7 @@ public enum LogLevel
 public static class Log
 {
     private static readonly Lock Gate = new();
-    private static LogLevel _minimumLevel = LogLevel.Info;
+    private static volatile LogLevel _minimumLevel = LogLevel.Info;
     private static readonly List<Action<string>> Sinks = [];
 
     public static event Action<string>? MessageEmitted
@@ -55,6 +55,8 @@ public static class Log
             }
         }
     }
+
+    internal static bool IsDebugEnabled => _minimumLevel <= LogLevel.Debug;
 
     public static void Debug(string message) => Write(LogLevel.Debug, "DEBUG", message);
 

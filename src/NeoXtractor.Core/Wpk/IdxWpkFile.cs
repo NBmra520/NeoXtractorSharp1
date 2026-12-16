@@ -94,7 +94,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
             Log.Info($"Opening IDX file: {IndexPath}");
             using var file = SharedFile.OpenRead(IndexPath);
             var count = IdxReader.ReadHeader(file);
-            Indices.AddRange(IdxReader.ReadIdxIndices(file, count));
+            Indices = IdxReader.ReadIdxIndices(file, count);
             if (MergeCounterpart)
             {
                 MergeCounterpartIdx();
@@ -213,35 +213,8 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
     private static List<WpkIndexRecord> ReadIdxRecords(string idxPath)
     {
-        var records = new List<WpkIndexRecord>();
         using var file = SharedFile.OpenRead(idxPath);
-        Span<byte> magic = stackalloc byte[4];
-        file.ReadExactly(magic);
-        if (!magic.SequenceEqual(WpkConstants.IdxMagic))
-        {
-            throw new InvalidDataException($"Not a valid WPKS (.idx) file: {idxPath}");
-        }
-        file.Seek(0x0C, SeekOrigin.Begin);
-        var count = (int)BinaryReaderEx.ReadUInt32(file);
-        var recSize = IdxReader.DetectIdxRecSize(file, count);
-        file.Seek(WpkConstants.IdxHeadSize, SeekOrigin.Begin);
-        for (var i = 0; i < count; i++)
-        {
-            var rec = new byte[recSize];
-            file.ReadExactly(rec);
-            var (rawHash, pkgId, fileOffset, payloadSize, hdrSize) = IdxReader.ParseIdxRecord(rec, recSize);
-            records.Add(new WpkIndexRecord
-            {
-                IndexHash = Convert.ToHexString(rawHash).ToLowerInvariant(),
-                PkgId = pkgId,
-                FileOffset = fileOffset,
-                FileLength = (uint)(hdrSize + payloadSize),
-                FileOriginalLength = (uint)(hdrSize + payloadSize),
-                HdrSize = hdrSize,
-                PayloadSize = payloadSize,
-            });
-        }
-        return records;
+        return IdxReader.ReadIdxIndices(file, IdxReader.ReadHeader(file));
     }
 
     /// <summary>
@@ -296,21 +269,11 @@ public sealed class IdxWpkFile : IPathMappedArchive
                 continue;
             }
 
-            var newIndex = new WpkIndexRecord
-            {
-                FileSignature = Convert.ToUInt64(rec.IndexHash[..16], 16),
-                FileOffset = rec.FileOffset,
-                FileLength = rec.FileLength,
-                FileOriginalLength = rec.FileLength,
-                Filename = rec.IndexHash,
-                PkgId = rec.PkgId,
-                HdrSize = rec.HdrSize,
-                PayloadSize = rec.PayloadSize,
-                IndexHash = rec.IndexHash,
-                AltDir = counterpartDir,
-            };
-            Indices.Add(newIndex);
-            current[rec.IndexHash] = newIndex;
+            // Counterpart-only entries historically use the first 16 hex digits as a big-endian signature.
+            rec.FileSignature = BinaryPrimitives.ReverseEndianness(rec.FileSignature);
+            rec.AltDir = counterpartDir;
+            Indices.Add(rec);
+            current[rec.IndexHash] = rec;
             added++;
         }
 
@@ -503,12 +466,11 @@ public sealed class IdxWpkFile : IPathMappedArchive
     private void LoadEntryData(ArchiveEntry entry, WpkIndexRecord record)
     {
         var pkgId = record.PkgId;
-        byte[]? rawData;
         byte[] payload;
 
         if (Mode == "idx" && WpkPathResolver.IsSlotFilePkg(pkgId))
         {
-            rawData = _slotFileResolver.ReadSlotFileData(record);
+            var rawData = _slotFileResolver.ReadSlotFileData(record);
             if (rawData is null)
             {
                 throw new FileNotFoundException(
@@ -541,23 +503,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
             {
                 payloadSize = Math.Max(0, entry.FileLength - hdrSize);
             }
-            var span = (int)Math.Max(payloadSize + hdrSize, WpkConstants.MinEmbeddedHeaderSize);
-
-            var entryOffset = (long)entry.FileOffset;
-            rawData = ReadAt(handle, entryOffset, span);
-            if (rawData.Length == 0)
-            {
-                throw new FileNotFoundException(
-                    $"{entry.Filename}: resource is missing or located in a different resource pack");
-            }
-
-            var window = WpkPayloadWindow.Resolve((absoluteOffset, length) =>
-            {
-                var relativeOffset = absoluteOffset - entryOffset;
-                return relativeOffset >= 0 && length >= 0 && length <= rawData.Length - relativeOffset
-                    ? rawData.AsSpan((int)relativeOffset, length).ToArray()
-                    : ReadAt(handle, absoluteOffset, length);
-            }, entryOffset, payloadSize, hdrSize);
+            var window = WpkPayloadWindow.Read(handle, entry.FileOffset, payloadSize, hdrSize, entry.Filename);
             if (window.Payload.Length == 0)
             {
                 throw new EndOfStreamException(
@@ -591,9 +537,12 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
         PayloadPipeline.ProcessFormat(entry);
 
-        Log.Debug($"Loaded IDX/WPK entry: {entry.Filename} pkg={pkgId} off=0x{entry.FileOffset:X} " +
-                  $"len={entry.Data.Length} ext={entry.Extension} mode={Mode} stage1={decoded} " +
-                  $"unwrap={(entry.UnwrapLayers.Count > 0 ? string.Join(",", entry.UnwrapLayers) : "-")}");
+        if (Log.IsDebugEnabled)
+        {
+            Log.Debug($"Loaded IDX/WPK entry: {entry.Filename} pkg={pkgId} off=0x{entry.FileOffset:X} " +
+                      $"len={entry.Data.Length} ext={entry.Extension} mode={Mode} stage1={decoded} " +
+                      $"unwrap={(entry.UnwrapLayers.Count > 0 ? string.Join(",", entry.UnwrapLayers) : "-")}");
+        }
     }
 
     private static byte[] Slice(byte[] data, int offset, int length)
@@ -604,27 +553,6 @@ public sealed class IdxWpkFile : IPathMappedArchive
         }
         var available = Math.Min(length, data.Length - offset);
         return data[offset..(offset + available)];
-    }
-
-    private static byte[] ReadAt(FileStream handle, long offset, int length)
-    {
-        if (length <= 0 || offset < 0 || offset >= handle.Length)
-        {
-            return [];
-        }
-        var available = (int)Math.Min(length, handle.Length - offset);
-        var buffer = new byte[available];
-        var read = 0;
-        while (read < available)
-        {
-            var count = RandomAccess.Read(handle.SafeFileHandle, buffer.AsSpan(read), offset + read);
-            if (count <= 0)
-            {
-                break;
-            }
-            read += count;
-        }
-        return read == available ? buffer : buffer[..read];
     }
 
     public void Dispose()

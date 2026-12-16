@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 
 namespace NeoXtractor.Core.Wpk;
@@ -31,6 +32,58 @@ public static class WpkPayloadWindow
             }
         }
         return false;
+    }
+
+    // Keep small records to one read. Large records probe only the header before reading the selected range.
+    internal static PayloadWindow Read(FileStream file, long offset, long payloadSize, long hdrSize, string name)
+    {
+        const int maxPrefetch = 1 << 20;
+        var size = Math.Max(payloadSize + hdrSize, WpkConstants.MinEmbeddedHeaderSize);
+        var length = size <= maxPrefetch ? (int)size : WpkConstants.MinEmbeddedHeaderSize;
+        var buffer = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            var read = ReadInto(file, offset, buffer.AsSpan(0, length));
+            if (read == 0)
+            {
+                throw new FileNotFoundException($"{name}: resource is missing or located in a different resource pack");
+            }
+
+            return Resolve((position, count) =>
+            {
+                var start = position - offset;
+                if (start >= 0 && count >= 0 && count <= read - start)
+                {
+                    return buffer.AsSpan((int)start, count).ToArray();
+                }
+                if (count <= 0 || position < 0 || position >= file.Length)
+                {
+                    return [];
+                }
+                var data = GC.AllocateUninitializedArray<byte>((int)Math.Min(count, file.Length - position));
+                var actual = ReadInto(file, position, data);
+                return actual == data.Length ? data : data[..actual];
+            }, offset, payloadSize, hdrSize);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static int ReadInto(FileStream file, long offset, Span<byte> destination)
+    {
+        var read = 0;
+        while (read < destination.Length)
+        {
+            var count = RandomAccess.Read(file.SafeFileHandle, destination[read..], offset + read);
+            if (count == 0)
+            {
+                break;
+            }
+            read += count;
+        }
+        return read;
     }
 
     public static PayloadWindow Resolve(Func<long, int, byte[]> read, long fileOffset, long payloadSize, long hdrSize)

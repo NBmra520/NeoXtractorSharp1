@@ -28,7 +28,9 @@ internal static class ArchiveScan
     public static bool NeedsInitialScan(string displayName, string indexedName, bool wwise)
     {
         var extension = Path.GetExtension(displayName).TrimStart('.').ToLowerInvariant();
-        var indexedExtension = Path.GetExtension(indexedName).TrimStart('.').ToLowerInvariant();
+        var indexedExtension = wwise || extension.Length == 0
+            ? Path.GetExtension(indexedName).TrimStart('.').ToLowerInvariant()
+            : string.Empty;
         if (extension.Length == 0)
         {
             extension = indexedExtension;

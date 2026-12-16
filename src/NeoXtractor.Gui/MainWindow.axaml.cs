@@ -521,7 +521,7 @@ public partial class MainWindow : Window
     {
         _filterVersion++;
         RefreshVisibleRows();
-        if (IsArchiveBusy || _session is not { } session)
+        if (IsArchiveBusy || !_entries.RequiresContent || _session is not { } session)
         {
             return;
         }
@@ -570,8 +570,8 @@ public partial class MainWindow : Window
                 if (_listLocked)
                 {
                     SetListLocked(false);
+                    RefreshVisibleRows();
                 }
-                RefreshVisibleRows();
             }
         }
     }
@@ -587,7 +587,7 @@ public partial class MainWindow : Window
         var previousPrimary = NpkFileListBox.SelectedItem;
         var selected = NpkFileListBox.SelectedItems?.Cast<object>().ToArray() ?? [];
         var rows = _entries.VisibleItems();
-        var visible = new HashSet<object>(rows);
+        ICollection<object> visible = selected.Length > 1 ? new HashSet<object>(rows) : rows;
         _updatingTree = true;
         try
         {
