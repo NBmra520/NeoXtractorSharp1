@@ -27,6 +27,9 @@ public interface IArchiveReader : IDisposable
     /// </remarks>
     bool CanDecodeConcurrently { get; }
 
+    /// <summary>Whether a previously loaded row can be read again in arbitrary order.</summary>
+    bool CanReloadEntries => CanDecodeConcurrently;
+
     /// <summary>Returns a handle for the current index. Reacquire after replacing the index.</summary>
     ArchiveEntryHandle GetEntryHandle(int ordinal);
 }

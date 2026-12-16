@@ -82,6 +82,10 @@ internal static class ArchiveCommands
             Console.Error.WriteLine($"entry {failure.Index} ({failure.Filename}): {failure.Message}");
         }
         Console.WriteLine($"Done: {result.Exported} extracted, {result.Failed} failed -> {outputDir}");
+        if (result.FilesRenamed > 0 || result.FilesWritten != result.Exported)
+        {
+            Console.WriteLine($"Files written: {result.FilesWritten}, renamed to avoid conflicts: {result.FilesRenamed}");
+        }
         if (result.Encrypted > 0)
         {
             Console.WriteLine($"Encrypted payloads preserved: {result.Encrypted}");

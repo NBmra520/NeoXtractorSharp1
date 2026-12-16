@@ -20,7 +20,11 @@ public readonly record struct ArchiveExportUpdate(int Completed, int Exported, b
 
 /// <summary>Counts refer to input entries. A failed bank may have more than one track failure.</summary>
 public sealed record ArchiveExportResult(int Exported, int Encrypted, int Skipped, int Failed,
-    IReadOnlyList<ArchiveExportFailure> Failures);
+    IReadOnlyList<ArchiveExportFailure> Failures)
+{
+    public int FilesWritten { get; init; }
+    public int FilesRenamed { get; init; }
+}
 
 public static class ArchiveExport
 {
@@ -93,6 +97,10 @@ public static class ArchiveExport
                 }
             }, cancellationToken).ConfigureAwait(false);
 
-        return new ArchiveExportResult(exported, encrypted, skipped, completed - exported - skipped, failures);
+        return new ArchiveExportResult(exported, encrypted, skipped, completed - exported - skipped, failures)
+        {
+            FilesWritten = batch.FilesWritten,
+            FilesRenamed = batch.FilesRenamed
+        };
     }
 }

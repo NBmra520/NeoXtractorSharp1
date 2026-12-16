@@ -23,7 +23,8 @@ public sealed class IdxWpkFile : IPathMappedArchive
     public bool MergeCounterpart { get; }
     public bool RestorePaths { get; }
 
-    private Dictionary<int, ArchiveEntry> Entries { get; set; } = [];
+    private ArchiveEntryCache _cache = new();
+    public long IndexVersion { get; private set; }
     private List<WpkIndexRecord> Indices { get; set; } = [];
     public int FileCount => Indices.Count;
 
@@ -154,7 +155,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
         }
 
         record.Filename = name;
-        if (Entries.TryGetValue(index, out var entry))
+        if (_cache.Find(index) is { } entry)
         {
             entry.Filename = name;
         }
@@ -181,7 +182,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
     public void ReplaceIndex(IReadOnlyList<ArchiveIndexItem> rows)
     {
         var indices = new List<WpkIndexRecord>(rows.Count);
-        var entries = new Dictionary<int, ArchiveEntry>(rows.Count);
+        var entries = new ArchiveEntryCache();
         foreach (var row in rows)
         {
             var newIndex = indices.Count;
@@ -200,12 +201,13 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
             if (row.Entry is { } entry)
             {
-                entries.Add(newIndex, entry);
+                entries.Publish(newIndex, entry);
             }
         }
 
         Indices = indices;
-        Entries = entries;
+        _cache = entries;
+        IndexVersion++;
         ResetPathLookup();
     }
 
@@ -384,38 +386,16 @@ public sealed class IdxWpkFile : IPathMappedArchive
         }
     }
 
-    public bool IsEntryLoaded(int index) => Entries.ContainsKey(index);
+    public bool IsEntryLoaded(int index) => _cache.Find(index) is not null;
 
-    public bool HasEntryData(int index) =>
-        Entries.TryGetValue(index, out var entry) && !entry.DataReleased;
+    public bool HasEntryData(int index) => _cache.Find(index) is { DataReleased: false };
 
-    public void ReleaseEntryData(int index)
-    {
-        if (Entries.TryGetValue(index, out var entry))
-        {
-            entry.ReleaseData();
-        }
-    }
+    public void ReleaseEntryData(int index) => _cache.Release(index);
 
-    public ArchiveEntry? FindEntryByName(string path)
-    {
-        path = path.Replace("/", "\\").Split('.', 2)[0];
-        for (var i = 0; i < Entries.Count; i++)
-        {
-            if (Entries.TryGetValue(i, out var entry) && entry.Basename.Contains(path))
-            {
-                return entry;
-            }
-        }
-        return null;
-    }
+    public ArchiveEntry? FindEntryByName(string path) => _cache.FindByName(path);
 
     public ArchiveEntry? FindEntryById(int index)
     {
-        if (index >= 0 && index < Indices.Count && Entries.TryGetValue(index, out var entry))
-        {
-            return entry;
-        }
         if (index < 0 || index >= Indices.Count)
         {
             var failed = new ArchiveEntry();
@@ -423,7 +403,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
             failed.DataFlags |= ArchiveEntryDataFlags.Error;
             return failed;
         }
-        return null;
+        return _cache.Find(index);
     }
 
     public bool CanDecodeConcurrently => true;
@@ -437,7 +417,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
     }
 
     /// <summary>Publishes a decoded entry into the entry cache.</summary>
-    public void PublishEntry(int index, ArchiveEntry entry) => Entries[index] = entry;
+    public void PublishEntry(int index, ArchiveEntry entry) => _cache.Publish(index, entry);
 
     /// <summary>
     /// Decodes an entry without caching it. Safe to call from several threads:
@@ -446,7 +426,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
     /// </summary>
     public ArchiveEntry DecodeEntry(int index)
     {
-        if (Entries.TryGetValue(index, out var cached) && cached.IsSynthetic)
+        if (_cache.Find(index) is { IsSynthetic: true } cached)
         {
             return cached;
         }
@@ -609,25 +589,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
         entry.FileLength = (uint)entry.Data.Length;
         entry.FileOriginalLength = (uint)entry.Data.Length;
 
-        if (!Detection.IsBinary(entry.Data))
-        {
-            entry.DataFlags |= ArchiveEntryDataFlags.Text;
-        }
-
-        var dataBeforeProcess = entry.Data;
-        var sourceExt = Detection.GetExt(entry.Data, entry.DataFlags);
-        entry.SourceExtension = sourceExt;
-
-        var processedByFormat = FormatRegistry.ProcessEntryWithProcessors(entry);
-        if (processedByFormat && !Detection.IsBinary(entry.Data))
-        {
-            entry.DataFlags |= ArchiveEntryDataFlags.Text;
-        }
-
-        entry.Extension = ReferenceEquals(entry.Data, dataBeforeProcess)
-            ? sourceExt
-            : Detection.GetExt(entry.Data, entry.DataFlags);
-        entry.Category = Detection.GetFileCategory(entry.Extension);
+        PayloadPipeline.ProcessFormat(entry);
 
         Log.Debug($"Loaded IDX/WPK entry: {entry.Filename} pkg={pkgId} off=0x{entry.FileOffset:X} " +
                   $"len={entry.Data.Length} ext={entry.Extension} mode={Mode} stage1={decoded} " +
@@ -672,6 +634,8 @@ public sealed class IdxWpkFile : IPathMappedArchive
             return;
         }
         _disposed = true;
+        IndexVersion++;
+        _cache.Clear();
         PathResolver.Close();
         lock (_handleGate)
         {

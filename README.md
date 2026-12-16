@@ -87,10 +87,12 @@ Common options:
 | `--config <json>` | Game config JSON (XOR/AES keys, name map) |
 | `--xor-key <uint>` | Override the BASIC_XOR decryption key |
 | `--filter <glob>` | Filter entries by filename |
-| `--raw` | Export original source bytes instead of decoded data |
+| `--raw` | Export source bytes before format conversion. The container may already have been decrypted and decompressed. |
 | `--merge-counterpart` | Overlay the base/hot-update counterpart IDX (WPK only) |
 | `--restore-paths` | Restore original VFS paths from THFB + `path_index.bin` (WPK only) |
 | `--log-level <level>` | `Debug` / `Info` / `Warning` / `Error` / `Critical` |
+
+When several files in one export share an output path, the last one in export order keeps the requested name. Earlier files get a suffix based on their position, such as `skybox~76.mtl`. Existing files at requested paths can still be replaced. Generated names skip occupied paths.
 
 ### Supported games
 

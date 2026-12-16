@@ -9,7 +9,7 @@ public sealed class FolderArchiveReader : IIndexedArchiveReader, IRawEntrySource
     private readonly ILooseFileDecoder? _decoder;
     private readonly string _root;
     private readonly FileInfo[] _files;
-    private readonly ArchiveEntry?[] _cache;
+    private readonly ArchiveEntryCache _cache = new();
 
     public FolderArchiveReader(string path, ILooseFileDecoder? decoder = null, string archiveType = "Resource Folder")
     {
@@ -23,7 +23,6 @@ public sealed class FolderArchiveReader : IIndexedArchiveReader, IRawEntrySource
             AttributesToSkip = FileAttributes.ReparsePoint,
             IgnoreInaccessible = false
         }).OrderBy(file => file.FullName, StringComparer.Ordinal).ToArray();
-        _cache = new ArchiveEntry?[_files.Length];
     }
 
     internal FolderArchiveReader(FileInfo file, ILooseFileDecoder decoder)
@@ -33,13 +32,13 @@ public sealed class FolderArchiveReader : IIndexedArchiveReader, IRawEntrySource
         FilePath = file.FullName;
         _root = file.DirectoryName!;
         _files = [file];
-        _cache = new ArchiveEntry?[1];
     }
 
     public string FilePath { get; }
     public string SourceFolder => _root;
     public string ArchiveType { get; }
     public int FileCount => _files.Length;
+    public bool CanReloadEntries => true;
     public bool CanDecodeConcurrently => _decoder?.CanDecodeConcurrently ?? true;
 
     public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this);
@@ -99,13 +98,22 @@ public sealed class FolderArchiveReader : IIndexedArchiveReader, IRawEntrySource
         return entry;
     }
 
-    public bool IsEntryLoaded(int index) => _cache[index] is not null;
-    public bool HasEntryData(int index) => _cache[index] is { DataReleased: false };
-    public ArchiveEntry? FindEntryById(int index) => _cache[index];
-    public void ReleaseEntryData(int index) => _cache[index]?.ReleaseData();
-    public ArchiveEntry LoadEntry(int index) =>
-        HasEntryData(index) ? _cache[index]! : _cache[index] = DecodeEntry(index);
+    public bool IsEntryLoaded(int index) => _cache.Find(index) is not null;
+    public bool HasEntryData(int index) => _cache.Find(index) is { DataReleased: false };
+    public ArchiveEntry? FindEntryById(int index) => _cache.Find(index);
+    public void ReleaseEntryData(int index) => _cache.Release(index);
 
-    public void PublishEntry(int index, ArchiveEntry entry) => _cache[index] = entry;
-    public void Dispose() => Array.Clear(_cache);
+    public ArchiveEntry LoadEntry(int index)
+    {
+        if (_cache.Find(index) is { DataReleased: false } cached)
+        {
+            return cached;
+        }
+        var entry = DecodeEntry(index);
+        PublishEntry(index, entry);
+        return entry;
+    }
+
+    public void PublishEntry(int index, ArchiveEntry entry) => _cache.Publish(index, entry);
+    public void Dispose() => _cache.Clear();
 }

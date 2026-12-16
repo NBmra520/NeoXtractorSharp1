@@ -5,6 +5,30 @@ public static class ArchiveExportPath
 {
     private const string ReservedCharacters = "<>:\"|?*";
 
+    internal static string SelectFilename(string filename, bool hasDecodedView, string? decodedExtension,
+        string sourceExtension, bool decoded)
+    {
+        if (!hasDecodedView || (decoded && decodedExtension is null))
+        {
+            return filename;
+        }
+
+        var existing = Path.GetExtension(filename);
+        var extension = decoded ? decodedExtension
+            : sourceExtension.Length > 0 ? sourceExtension
+            : decodedExtension ?? existing.TrimStart('.');
+        if (!decoded && string.IsNullOrEmpty(extension))
+        {
+            return filename;
+        }
+        if (existing.Length == 0)
+        {
+            return $"{filename}.{extension}";
+        }
+        var stem = Path.Combine(Path.GetDirectoryName(filename) ?? string.Empty, Path.GetFileNameWithoutExtension(filename));
+        return $"{stem}.{extension}";
+    }
+
     public static string FromEntryName(string name, string fallback = "_")
     {
         var parts = name.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)

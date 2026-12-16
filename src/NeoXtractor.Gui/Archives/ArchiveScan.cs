@@ -2,12 +2,28 @@ using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Formats;
 using NeoXtractor.Core.Mapping;
 using NeoXtractor.Gui.Filter;
+using NeoXtractor.Gui.ViewModels;
 
 namespace NeoXtractor.Gui.Archives;
 
 internal static class ArchiveScan
 {
-    private const long CollectionThresholdBytes = 256L * 1024 * 1024;
+    public static bool IsWwiseArchive(string? path) =>
+        string.Equals(Path.GetFileNameWithoutExtension(path), "wwise", StringComparison.OrdinalIgnoreCase);
+
+    public static int[] Plan(IArchiveReader reader, ArchiveListViewModel entries, bool expandWwise) =>
+        entries.Rows.Where(row => !reader.CanDecodeConcurrently ||
+            NeedsInitialScan(row.DisplayName, row.IndexedName, expandWwise) ||
+            entries.NeedsContentToFilter(row)).Select(row => row.Row).ToArray();
+
+    public static async Task ScanAsync(ArchiveSession session, int[] indices,
+        CancellationToken cancellationToken, Action<int> progress)
+    {
+        var matches = await session.RunAsync((reader, token) => LoadEntries(reader, indices, token, progress),
+            cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        session.BipedHeadEntries.UnionWith(matches);
+    }
 
     public static bool NeedsInitialScan(string displayName, string indexedName, bool wwise)
     {
@@ -39,20 +55,10 @@ internal static class ArchiveScan
         }
 
         var published = 0;
-        long releasedBytes = 0;
         var degree = Math.Clamp(Environment.ProcessorCount - 1, 1, 8);
-        ParallelEntryLoader.Load(reader, indices, degree, cancellationToken, retainData: false, entry =>
+        ParallelEntryLoader.Load(reader, indices, degree, cancellationToken, retainData: !reader.CanReloadEntries, entry =>
         {
-            // Payloads become reclaimable after publication. Keep the existing collection
-            // threshold for long scans that release many large arrays.
             RememberBipedHead(entry);
-            releasedBytes += entry.FileOriginalLength;
-            if (releasedBytes > CollectionThresholdBytes)
-            {
-                releasedBytes = 0;
-                GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
-            }
-
             if ((++published & 127) == 0)
             {
                 reportProgress?.Invoke(published);
@@ -69,7 +75,28 @@ internal static class ArchiveScan
         }
     }
 
-    public static IWwiseMapping? LoadWwiseMapping(
+    public static Task<IWwiseMapping?> LoadWwiseMappingAsync(ArchiveSession session, string path,
+        bool dedupeMedia, CancellationToken cancellationToken) =>
+        session.RunAsync((reader, token) =>
+        {
+            var archive = (IPathMappedArchive)reader;
+            var mapping = LoadWwiseMapping(archive, path, dedupeMedia, token);
+            if (!reader.CanReloadEntries)
+            {
+                return mapping;
+            }
+            foreach (var handle in archive.EnumerateEntries())
+            {
+                token.ThrowIfCancellationRequested();
+                if (handle.FindCached() is { DataReleased: false, IsSynthetic: false })
+                {
+                    handle.ReleaseData();
+                }
+            }
+            return mapping;
+        }, cancellationToken);
+
+    private static IWwiseMapping? LoadWwiseMapping(
         IPathMappedArchive archive, string path, bool dedupeMedia, CancellationToken cancellationToken)
     {
         var mapping = PathMapping.Resolve(archive.GameId)?.CreateWwiseMapping();

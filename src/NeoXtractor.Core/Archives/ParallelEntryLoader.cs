@@ -86,6 +86,39 @@ public static class ParallelEntryLoader
         // plugin scan from racing with itself when the first workers start.
         FormatRegistry.GetAllProcessors();
 
+        long Estimate(int i)
+        {
+            try
+            {
+                return ArchiveWorkBudget.Estimate(pending[i].Info);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // A loose file may disappear after enumeration. Let TryDecode report it in isolation.
+                return long.MaxValue;
+            }
+        }
+
+        for (var start = 0; start < pending.Count;)
+        {
+            var end = ArchiveWorkBudget.EndExclusive(start, pending.Count, Estimate, cancellationToken);
+            if (end == start + 1)
+            {
+                var handle = pending[start];
+                Publish(handle, TryDecode(handle), retainData, onEntryPublished);
+            }
+            else
+            {
+                LoadBatch(pending, start, end, degree, cancellationToken, retainData, onEntryPublished);
+            }
+            start = end;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    private static void LoadBatch(List<ArchiveEntryHandle> pending, int start, int end, int degree,
+        CancellationToken cancellationToken, bool retainData, Action<ArchiveEntry>? onEntryPublished)
+    {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var workerToken = stop.Token;
         using var results = new BlockingCollection<(ArchiveEntryHandle Handle, ArchiveEntry? Entry)>(degree * 2);
@@ -94,14 +127,17 @@ public static class ParallelEntryLoader
         {
             try
             {
-                Parallel.ForEach(
-                    pending,
+                Parallel.For(start, end,
                     new ParallelOptions
                     {
                         MaxDegreeOfParallelism = degree,
                         CancellationToken = workerToken,
                     },
-                    handle => results.Add((handle, TryDecode(handle)), workerToken));
+                    index =>
+                    {
+                        var handle = pending[index];
+                        results.Add((handle, TryDecode(handle)), workerToken);
+                    });
             }
             catch (OperationCanceledException) when (workerToken.IsCancellationRequested)
             {

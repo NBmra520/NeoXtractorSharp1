@@ -10,7 +10,7 @@ public static class NpkPayloadProcessing
     public static void Process(ArchiveEntry entry, string entryPath,
         Func<ArchiveEntry, string, NpkPayloadLayer?>? unwrap = null)
     {
-        entry.UnwrapLayers.Clear();
+        entry.ResetLayers();
         string? outputFilename = null;
         var encrypted = false;
 
@@ -35,43 +35,20 @@ public static class NpkPayloadProcessing
         }
 
         PayloadPipeline.Unwrap(entry, entryPath, afterCompression: unwrap is null ? null : TryGameLayer);
-        if (encrypted)
+        if (!encrypted)
         {
-            ApplyFilename(entry, outputFilename);
-            return;
+            PayloadPipeline.ProcessFormat(entry);
+            if (entry.HasDecodedView && Path.GetExtension(entryPath) is { Length: > 1 } extension)
+            {
+                entry.SourceExtension = extension[1..];
+            }
         }
-
-        var binary = Detection.IsBinary(entry.Data);
-        if (!binary)
+        if (outputFilename is not null)
         {
-            entry.DataFlags |= ArchiveEntryDataFlags.Text;
+            entry.Filename = outputFilename;
+            entry.Extension = Path.GetExtension(outputFilename).TrimStart('.');
+            entry.Category = Detection.GetFileCategory(entry.Extension);
         }
-
-        var processed = FormatRegistry.ProcessEntryWithProcessors(entry);
-        if (processed && !Detection.IsBinary(entry.Data))
-        {
-            entry.DataFlags |= ArchiveEntryDataFlags.Text;
-        }
-
-        if (outputFilename is null)
-        {
-            entry.Extension = Detection.GetExt(entry.Data, entry.DataFlags);
-        }
-        else
-        {
-            ApplyFilename(entry, outputFilename);
-        }
-        var category = Detection.GetFileCategory(entry.Extension);
-
-        Log.Debug($"Entry {entry.Filename}: {category}");
-    }
-
-    private static void ApplyFilename(ArchiveEntry entry, string? filename)
-    {
-        if (filename is not null)
-        {
-            entry.Filename = filename;
-            entry.Extension = Path.GetExtension(filename).TrimStart('.');
-        }
+        Log.Debug($"Entry {entry.Filename}: {entry.Category}");
     }
 }

@@ -149,12 +149,12 @@ internal sealed class ArchiveListViewModel : INotifyPropertyChanged
         }
     }
 
-    public void Refresh(IReadOnlySet<ArchiveEntry> bipedHeadEntries)
+    public void Refresh(IReadOnlySet<ArchiveEntry>? bipedHeadEntries)
     {
         _matches.Clear();
         foreach (var row in _rows)
         {
-            var hasBipedHead = _filter.RequiresBipedHead && row.Entry is { } entry && bipedHeadEntries.Contains(entry);
+            var hasBipedHead = _filter.RequiresBipedHead && row.Entry is { } entry && bipedHeadEntries?.Contains(entry) == true;
             row.IsVisible = _filter.IsVisible(row, hasBipedHead);
             if (row.IsVisible)
             {

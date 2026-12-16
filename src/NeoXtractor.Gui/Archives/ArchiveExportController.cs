@@ -80,6 +80,10 @@ internal sealed class ArchiveExportController
             var options = plan.Options with { GameId = session.GameId };
             var result = await session.RunOperationAsync((reader, token) =>
                 ArchiveExport.RunAsync(reader, plan.Items, destination, options, token, progress), cancellation.Token);
+            if (result.FilesRenamed > 0)
+            {
+                Log.Info($"Wrote {result.FilesWritten} files, renamed {result.FilesRenamed} to avoid conflicts.");
+            }
             foreach (var failure in result.Failures)
             {
                 Log.Warning($"Export failed for {failure.Filename}: {failure.Message}");

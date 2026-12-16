@@ -393,8 +393,13 @@ following as important architectural constraints:
    Enumerate entries through `IArchiveReader.EnumerateEntries()` in hosts
    that read metadata, preview, or export. Keep handles with their owning
    reader and rebuild desktop rows when an index is replaced. Use
-   `IArchiveIndexEditor` for positional index editing.
-2. `LoadEntry` decodes and publishes to the reader cache.
+   `IArchiveIndexEditor` for positional index editing. Replacing an index
+   requires exclusive access. Advance `IndexVersion` after a successful
+   replacement, including when the row count stays the same. Renaming a
+   row preserves the version. A stale handle must never access a reused slot.
+2. Each reader owns an `ArchiveEntryCache`. Its lock protects publication
+   and lookup. Callers must still coordinate mutations of published entries.
+   `LoadEntry` loads and publishes to the reader cache.
    `DecodeEntry` returns an `ArchiveEntry` without publishing it.
    Keep format-specific offsets, flags, and wrapper state in the reader
    or its decode routine. Retain the unprocessed payload alongside the
@@ -408,15 +413,21 @@ following as important architectural constraints:
    parallel path may finish entries out of order. The serial fallback
    follows the supplied index order. Check `CanDecodeConcurrently`;
    NPK `HashMode == 3` uses stateful ARC4 and requires indices in
-   archive order. Avoid reading another entry while a stateful read is
-   active. Use explicit-offset reads in parallel readers so that threads
+   archive order on first access. A previously visited uncompressed row
+   uses a private copy of its saved stream position on replay. Verify both
+   out-of-order reloads and reloads interleaved with a first scan.
+   Avoid reading another entry while a stateful read is active.
+   Use explicit-offset reads in parallel readers so that threads
    cannot interfere through `Stream.Position`.
 4. Use `ReleaseEntryData` for evicting payloads and check
    `DataReleased` before reloading. Preserve metadata, path labels,
    and error state independently of payload bytes. Synthetic Wwise media
    may have no backing archive offsets. Keep its payload available until
    the session can dispose it. Complete consumers before releasing or
-   mutating the bytes they use.
+   mutating the bytes they use. `ArchivePayload` holds source and decoded
+   arrays together. A released payload differs from a loaded empty array.
+   Use `WithoutPayload()` to replace a cache item when an existing viewer
+   could still be using its bytes.
 5. Distinguish missing files, read failures, truncation, and unsupported
    formats. Check entry flags and WPK `load_error` metadata when
    counting successes or exporting. A returned object can represent a
@@ -439,7 +450,10 @@ following as important architectural constraints:
   payloads on demand.
 - `ArchiveScan` requests `Math.Clamp(Environment.ProcessorCount - 1, 1, 8)`
   workers. The loader limits effective concurrency to the pending work
-  and reader capability. Record classification and Biped Head matches
+  and reader capability. `ArchiveWorkBudget` groups parallel scans and
+  exports into estimated 256 MiB batches. A larger entry runs alone.
+  Keep payloads when the reader cannot reload previously visited rows.
+  Record classification and Biped Head matches
   before releasing scan payloads. Inspect deferred candidates for these
   filters in the archive session on a background thread.
 - The desktop's `ArchiveSession` owns the reader and runs background
@@ -451,6 +465,11 @@ following as important architectural constraints:
   The session stops queued work and waits for an active operation before
   closing the reader. Keep initial scans and mapping updates exclusive
   with the other archive operations.
+- `ArchivePreviewCache` retains up to 256 reloadable previews per session
+  with a 128 MiB buffer budget. Count aliased buffers once. A single
+  oversized preview may remain until another preview replaces it.
+  Synthetic media, open viewers and non-repeatable data have separate
+  lifetimes. Flush previews before a mapping dialog changes the index.
 - When enabled for a Wwise archive, mapping and bank expansion occur
   after the scan. Rebuild the row model when that step adds synthetic
   entries. Keep viewer and export naming consistent with restored paths.

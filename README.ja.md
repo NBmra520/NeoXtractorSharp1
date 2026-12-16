@@ -87,10 +87,12 @@ neoxtractor-cli selftest --vectors vectors.json
 | `--config <json>` | ゲーム設定 JSON（XOR/AES キー、名前マップ） |
 | `--xor-key <uint>` | BASIC_XOR の復号キーを上書きする |
 | `--filter <glob>` | ファイル名でエントリを絞り込む |
-| `--raw` | デコード後の内容ではなく元のバイト列を書き出す |
+| `--raw` | 形式変換前のデータを書き出します。コンテナの復号や展開はすでに完了している場合があります。 |
 | `--merge-counterpart` | 本体 / ホットアップデートの対応する IDX を重ねる（WPK のみ） |
 | `--restore-paths` | THFB + `path_index.bin` から元の VFS パスを復元する（WPK のみ） |
 | `--log-level <level>` | `Debug` / `Info` / `Warning` / `Error` / `Critical` |
+
+一括書き出しで出力先が重複すると、書き出し順で最後のファイルが元の名前を保持します。それ以前のファイルには `skybox~76.mtl` のように番号が付きます。指定された出力先の既存ファイルは上書きされる場合があります。自動で付ける名前は既存のパスを避けます。
 
 ### 対応ゲーム
 

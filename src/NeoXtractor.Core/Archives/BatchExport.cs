@@ -3,18 +3,17 @@ using NeoXtractor.Core.Images;
 
 namespace NeoXtractor.Core.Archives;
 
-/// <summary>Schedules one export and commits duplicate paths in source order.</summary>
+/// <summary>Schedules decoding and writes for one export.</summary>
 public sealed class BatchExport(int jobs, string? sourceFolder = null)
 {
     public const int MaxJobs = 32;
-    private const long Budget = 256L << 20;
     private readonly int _jobs = jobs <= 0 ? Math.Min(Environment.ProcessorCount, 8) : Math.Min(jobs, MaxJobs);
-    private readonly Lock _gate = new();
-    private readonly Dictionary<string, (int Item, int Track)> _written =
-        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly ExportFileSet _files = new(sourceFolder);
 
-    public static long Estimate(ArchiveEntryInfo info) =>
-        Math.Clamp(info.StoredLength, 0, Budget) + 3 * Math.Clamp(info.OriginalLength, 0, Budget);
+    public int FilesWritten => _files.Written;
+    public int FilesRenamed => _files.Renamed;
+
+    public static long Estimate(ArchiveEntryInfo info) => ArchiveWorkBudget.Estimate(info);
 
     public Task RunAsync(int count, bool concurrent, Func<int, long> estimate,
         Func<int, CancellationToken, ValueTask> export, CancellationToken token, IProgress<int>? progress = null)
@@ -29,20 +28,7 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
         token.ThrowIfCancellationRequested();
         for (var start = 0; start < count;)
         {
-            // Bound each wave by estimated payload bytes. Oversized items run alone.
-            var end = start;
-            long remaining = Budget;
-            do
-            {
-                token.ThrowIfCancellationRequested();
-                var size = Math.Clamp(estimate(end), 4096, Budget);
-                if (size > remaining)
-                {
-                    break;
-                }
-                remaining -= size;
-                end++;
-            } while (end < count && remaining > 0);
+            var end = ArchiveWorkBudget.EndExclusive(start, count, estimate, token);
 
             if (jobs == 1 || end == start + 1)
             {
@@ -126,25 +112,8 @@ public sealed class BatchExport(int jobs, string? sourceFolder = null)
         try
         {
             await File.WriteAllBytesAsync(temp, data, token).ConfigureAwait(false);
-            lock (_gate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (_written.TryGetValue(path, out var last) && last.CompareTo((item, track)) > 0)
-                {
-                    return;
-                }
-                if (sourceFolder is not null && !_written.ContainsKey(path) && File.Exists(path))
-                {
-                    var relative = Path.GetRelativePath(sourceFolder, path);
-                    if (!Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                    {
-                        throw new IOException($"Refusing to overwrite a source resource: {relative}");
-                    }
-                }
-                File.Move(temp, path, overwrite: true);
-                committed = true;
-                _written[path] = (item, track);
-            }
+            _files.Commit(temp, path, item, track, token);
+            committed = true;
         }
         finally
         {

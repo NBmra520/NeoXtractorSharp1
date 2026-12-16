@@ -90,6 +90,26 @@ internal static class PayloadPipeline
         }
     }
 
+    public static void ProcessFormat(ArchiveEntry entry)
+    {
+        var source = entry.Data;
+        if (!Detection.IsBinary(source))
+        {
+            entry.DataFlags |= ArchiveEntryDataFlags.Text;
+        }
+
+        entry.SourceExtension = Detection.GetExt(source, entry.DataFlags);
+        if (FormatRegistry.ProcessEntryWithProcessors(entry) && !Detection.IsBinary(entry.Data))
+        {
+            entry.DataFlags |= ArchiveEntryDataFlags.Text;
+        }
+
+        entry.Extension = ReferenceEquals(source, entry.Data)
+            ? entry.SourceExtension
+            : Detection.GetExt(entry.Data, entry.DataFlags);
+        entry.Category = Detection.GetFileCategory(entry.Extension);
+    }
+
     private static (int, UInt128) Signature(ReadOnlySpan<byte> data)
     {
         Span<byte> prefix = stackalloc byte[16];

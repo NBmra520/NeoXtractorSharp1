@@ -87,10 +87,12 @@ neoxtractor-cli selftest --vectors vectors.json
 | `--config <json>` | 游戏配置 JSON（XOR/AES 密钥、名称映射） |
 | `--xor-key <uint>` | 覆盖 BASIC_XOR 解密密钥 |
 | `--filter <glob>` | 按文件名筛选条目 |
-| `--raw` | 导出原始字节而非解码后的内容 |
+| `--raw` | 导出格式转换前的源数据。容器层可能已完成解密和解压。 |
 | `--merge-counterpart` | 叠加基础包 / 热更包的对应 IDX（仅 WPK） |
 | `--restore-paths` | 从 THFB + `path_index.bin` 恢复原始 VFS 路径（仅 WPK） |
 | `--log-level <level>` | `Debug` / `Info` / `Warning` / `Error` / `Critical` |
+
+同一批次的多个文件写入同一路径时，按导出顺序，最后一个文件保留原名，前面的文件按序号添加后缀，例如 `skybox~76.mtl`。原目标路径上已有的文件仍可能被覆盖，自动生成的文件名会避开已占用的路径。
 
 ### 支持的游戏
 
