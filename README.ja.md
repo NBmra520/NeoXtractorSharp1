@@ -113,6 +113,8 @@ neoxtractor-cli selftest --vectors vectors.json
 
 `--game stzb` で NPK を開けます。ゲームのアセンブリは `assembly.npk`、ランタイムは `runtime.npk` にあります。NPK と同じディレクトリに `res/_all_res_file.bin` または `_all_res_file.bin` を置くと既知のパスを復元できます。`--raw` は NPK 展開直後の DLL を保持します。モデルの変換には `mesh model.mesh --game stzb --format gltf` を使用します。
 
+`Infinite Borders - Res`（CLI: `--game stzb_res`）を選択し、Open から RES リソースフォルダーを開きます。単独の DLL や APK は開けません。Raw エクスポートは元のバイト列を保持します。
+
 `info`、`list`、`extract` でフォルダーを開けます。デコーダーがない場合は元のデータを保持します。`infla_new` は単一ファイルにも対応し、既存の `infla_res` も利用できます。`--raw` で元のデータを出力します。
 
 ゲームプラグインはコンストラクターまたは `Initialize` で `RegisterCapability<T>` を使って各機能を登録します。プラグイン自身が `IFolderArchiveProvider` を実装する場合も `RegisterCapability<IFolderArchiveProvider>(this)` を呼び出します。CLI コマンドは `IReadOnlyList<IGameCommand>`、パスの対応付けは `IGameMappingSupport` として登録します。旧プラグインは仮想プロパティとグローバル登録を移行し、現在の Core で再ビルドしてください。

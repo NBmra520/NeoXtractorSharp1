@@ -1,17 +1,15 @@
 using NeoXtractor.Core;
-using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Mesh;
 using NeoXtractor.Core.Npk;
 using NeoXtractor.Core.Plugins;
 
 namespace NeoXtractor.Plugin.Stzb;
 
-public sealed class StzbPlugin : GamePlugin, INpkExtensionFactory, ILooseFileDecoder
+public sealed class StzbPlugin : GamePlugin, INpkExtensionFactory
 {
     public StzbPlugin()
     {
         RegisterCapability<INpkExtensionFactory>(this);
-        RegisterCapability<ILooseFileDecoder>(this);
         RegisterCapability<IMeshParser>(new StzbMeshParser());
     }
 
@@ -22,15 +20,6 @@ public sealed class StzbPlugin : GamePlugin, INpkExtensionFactory, ILooseFileDec
 
     public INpkExtension Create(string filePath) => new StzbPackage(StzbPaths.Load(filePath));
 
-    public bool CanDecodeConcurrently => true;
-
-    public bool CanOpenFile(ReadOnlySpan<byte> magic) => magic.StartsWith("MZ"u8);
-
-    public LooseFileResult? Decode(string relativePath, byte[] source)
-    {
-        var assembly = StzbAssembly.Decode(source);
-        return assembly is null ? null : new LooseFileResult(assembly.Image, "dll", ArchiveEntryDataFlags.None, ["STZB-PE"]);
-    }
 }
 
 internal sealed class StzbPackage(IReadOnlyDictionary<uint, string> paths) : INpkExtension

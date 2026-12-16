@@ -113,6 +113,8 @@ neoxtractor-cli selftest --vectors vectors.json
 
 选择 `Infinite Borders`（`--game stzb`）打开 NPK。游戏程序集位于 `assembly.npk`，运行库位于 `runtime.npk`。将 `res/_all_res_file.bin` 或 `_all_res_file.bin` 放在包所在目录即可恢复已知路径。加 `--raw` 可保留 NPK 解压后的原始 DLL 字节。模型转换示例为 `mesh model.mesh --game stzb --format gltf`。
 
+选择 `Infinite Borders - Res`（命令行：`--game stzb_res`），使用原来的 Open 入口选择 RES 散文件目录。不支持单独打开 DLL 或 APK；Raw 导出保留原始字节。
+
 将目录传给 `info`、`list`、`extract`。未提供散文件解码器的插件保留原始内容。`infla_new` 也支持单个散文件，原有 `infla_res` 配置仍可用。使用 `--raw` 导出原始数据。
 
 游戏插件在构造函数或 `Initialize` 中用 `RegisterCapability<T>` 显式注册每项能力。插件自身实现 `IFolderArchiveProvider` 时，调用 `RegisterCapability<IFolderArchiveProvider>(this)`。CLI 命令统一注册为 `IReadOnlyList<IGameCommand>`，路径映射注册为 `IGameMappingSupport`。旧插件请将虚属性和全局映射注册迁移到上述接口，再用当前 Core 重新编译。

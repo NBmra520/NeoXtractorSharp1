@@ -111,7 +111,9 @@ When several files in one export share an output path, the last one in export or
 | `wj` | Westward Journey | `Wj` |
 | `generic` | Generic fallback | `Generic` |
 
-Open an NPK with `--game stzb`. Use `assembly.npk` for game assemblies and `runtime.npk` for runtime libraries. Keep `res/_all_res_file.bin` or `_all_res_file.bin` next to the NPK to restore known paths. Use `--raw` to keep the original DLL bytes after NPK decompression. Convert models with `mesh model.mesh --game stzb --format gltf`.
+Standalone DLLs and APKs are not supported. Open an NPK with `--game stzb`. Use `assembly.npk` for game assemblies and `runtime.npk` for runtime libraries. Keep `res/_all_res_file.bin` or `_all_res_file.bin` next to the NPK to restore known paths. Use `--raw` to keep the original DLL bytes after NPK decompression. Convert models with `mesh model.mesh --game stzb --format gltf`.
+
+Select `Infinite Borders - Res` (CLI: `--game stzb_res`) and use Open to select a loose resource directory. The decoder keeps recognized unencrypted files and unrecognized data intact; Raw export retains the original stored bytes.
 
 Pass a folder to `info`, `list` or `extract`. Without a loose-file decoder, entries retain their original bytes. With `infla_new`, you can also open a single loose resource. The `infla_res` folder profile remains available. Use `--raw` to export original bytes. Loose files bypass decoding in raw mode, including damaged packed scripts.
 
