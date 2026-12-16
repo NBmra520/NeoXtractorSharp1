@@ -16,10 +16,6 @@ internal static class Program
         var command = args[0];
         var options = ParseOptions(args[1..]);
 
-        // Discover game plugins once so their IDX tables are registered before
-        // any package is opened.
-        _ = GamePlugins.Installed;
-
         if (options.TryGetValue("log-level", out var level) && Enum.TryParse<LogLevel>(level, true, out var parsed))
         {
             Log.MinimumLevel = parsed;

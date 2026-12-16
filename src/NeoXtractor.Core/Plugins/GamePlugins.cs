@@ -159,14 +159,11 @@ public static class GamePlugins
         }
 
         var initialized = new Dictionary<string, GamePlugin>(StringComparer.OrdinalIgnoreCase);
-        // Initialize only the surviving plugins: an ignored duplicate must not
-        // get a chance to overwrite the global mapping registry.
         foreach (var (gameId, plugin) in plugins.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             try
             {
-                plugin.Initialize();
-                plugin.SealCapabilities();
+                plugin.InitializeAndSeal();
                 initialized.Add(gameId, plugin);
             }
             catch (Exception exception)

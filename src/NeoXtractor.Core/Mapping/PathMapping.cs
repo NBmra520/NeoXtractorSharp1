@@ -1,39 +1,74 @@
+using NeoXtractor.Core.Plugins;
+
 namespace NeoXtractor.Core.Mapping;
 
-/// <summary>
-/// Registry for game-specific IDX path restoration. Each plugin installs its
-/// implementation under its own <c>GamePlugin.GameId</c>; the first registered
-/// one becomes the default so opening a package without a game id keeps the
-/// previous behaviour.
-/// </summary>
+/// <summary>Resolves the mapping capability owned by a game plugin.</summary>
 public static class PathMapping
 {
     private static readonly Lock Gate = new();
-    private static readonly Dictionary<string, IGameMappingSupport> Supports = new(StringComparer.OrdinalIgnoreCase);
-    private static IGameMappingSupport? _default;
+    private static readonly Dictionary<string, IGameMappingSupport> Legacy = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Default implementation used when the package has no game id.</summary>
-    public static IGameMappingSupport? Support => _default;
-
-    public static void Register(string gameId, IGameMappingSupport support)
+    /// <summary>Default implementation for a package opened without a game selection.</summary>
+    public static IGameMappingSupport? Support
     {
-        lock (Gate)
+        get
         {
-            Supports[gameId] = support;
-            _default ??= support;
+            if (GamePlugin.Initializing is { } current)
+            {
+                return current.GetCapability<IGameMappingSupport>();
+            }
+            foreach (var plugin in GamePlugins.Installed)
+            {
+                if (plugin.GetCapability<IGameMappingSupport>() is { } mapping)
+                {
+                    return mapping;
+                }
+            }
+            lock (Gate)
+            {
+                return Legacy.Values.FirstOrDefault();
+            }
         }
     }
 
-    /// <summary>Implementation for <paramref name="gameId"/>, or the default.</summary>
-    public static IGameMappingSupport? Resolve(string? gameId)
+    /// <summary>Compatibility entry point for older plugins and standalone hosts.</summary>
+    public static void Register(string gameId, IGameMappingSupport support)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        ArgumentNullException.ThrowIfNull(support);
+        if (GamePlugin.TryRegisterDuringInitialization(gameId, support))
+        {
+            return;
+        }
+        lock (Gate)
+        {
+            Legacy[gameId] = support;
+        }
+    }
+
+    /// <summary>Only an unspecified game can use the default mapping.</summary>
+    public static IGameMappingSupport? ForGame(string? gameId)
     {
         if (string.IsNullOrEmpty(gameId))
         {
-            return _default;
+            return Support;
+        }
+        if (GamePlugin.Initializing is { } current)
+        {
+            return string.Equals(current.GameId, gameId, StringComparison.OrdinalIgnoreCase)
+                ? current.GetCapability<IGameMappingSupport>()
+                : null;
+        }
+        if (GamePlugins.Get(gameId)?.GetCapability<IGameMappingSupport>() is { } mapping)
+        {
+            return mapping;
         }
         lock (Gate)
         {
-            return Supports.TryGetValue(gameId, out var support) ? support : _default;
+            return Legacy.GetValueOrDefault(gameId);
         }
     }
+
+    /// <summary>Legacy lookup with fallback. Archive readers use <see cref="ForGame"/>.</summary>
+    public static IGameMappingSupport? Resolve(string? gameId) => ForGame(gameId) ?? Support;
 }

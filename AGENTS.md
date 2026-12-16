@@ -193,7 +193,7 @@ smallest useful extraction within the current solution.
   there.
 - `Hashing/` contains reusable hash algorithms; it does not own
   path-recovery workflows.
-- `Mapping/` in Core owns cross-game contracts, the registry, and the
+- `Mapping/` in Core owns cross-game contracts, mapping selection, and the
   NXTR binary codec. Keep game-specific hash lookup in headless plugins
   and desktop mapping dialogs in the associated UI companion.
 - `Formats/` owns format-processor contracts, registration, and plugin
@@ -260,9 +260,11 @@ smallest useful extraction within the current solution.
   plugin's `GamePlugin` implementation. New behavior belongs in a
   headless game plugin if both hosts can use it. Keep `GameId`
   stable because selection, saved config, mapping, and desktop extension
-  lookup rely on it. Use `Initialize` for game-specific mapping
-  registration. `PathMapping.Resolve` uses the matching game
-  ID or the first registered mapping as fallback. Check both paths.
+  lookup rely on it. Register `IGameMappingSupport` on the game plugin.
+  Use the open archive's `Mapping` for restoration, VFS lookup and Wwise.
+  `PathMapping.ForGame` uses the default only when the game ID is absent.
+  Check explicit, unselected and unsupported games. The older
+  `PathMapping.Resolve` retains its fallback for external callers.
 - Register shared services with `RegisterCapability<T>` during construction
   or `Initialize`. Discovery publishes successfully initialized plugins
   with registration closed. `GetCapability<T>` checks the registered contract

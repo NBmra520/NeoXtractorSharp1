@@ -99,7 +99,7 @@ internal static class ArchiveScan
     private static IWwiseMapping? LoadWwiseMapping(
         IPathMappedArchive archive, string path, bool dedupeMedia, CancellationToken cancellationToken)
     {
-        var mapping = PathMapping.Resolve(archive.GameId)?.CreateWwiseMapping();
+        var mapping = archive.Mapping?.CreateWwiseMapping();
         if (mapping is null)
         {
             return null;

@@ -38,6 +38,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
     /// <summary>Plugin id of the game this package belongs to, when known.</summary>
     public string? GameId { get; }
+    public IGameMappingSupport? Mapping { get; }
 
     public string Mode { get; private set; } = string.Empty;
     public string? IndexPath { get; private set; }
@@ -72,8 +73,6 @@ public sealed class IdxWpkFile : IPathMappedArchive
         FilePath = filePath;
         MergeCounterpart = mergeCounterpart;
         RestorePaths = restorePaths;
-        // Set before the automatic restore below so the package is named with
-        // its own game's tables instead of the default plugin's.
         GameId = gameId;
         BaseDir = Path.GetDirectoryName(Path.GetFullPath(filePath)) ?? ".";
         BaseStem = Path.GetFileNameWithoutExtension(filePath);
@@ -90,6 +89,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
         if (magic.SequenceEqual(WpkConstants.IdxMagic))
         {
             Mode = "idx";
+            Mapping = PathMapping.ForGame(gameId);
             IndexPath = filePath;
             Log.Info($"Opening IDX file: {IndexPath}");
             using var file = SharedFile.OpenRead(IndexPath);
@@ -125,7 +125,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
         if (Mode == "idx" && RestorePaths)
         {
-            PathMapping.Resolve(GameId)?.RestorePaths(this);
+            Mapping?.RestorePaths(this);
         }
     }
 
@@ -139,7 +139,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
         {
             return 0;
         }
-        var restored = PathMapping.Resolve(GameId)?.RestorePaths(this, tablePaths, pathIndexPath) ?? 0;
+        var restored = Mapping?.RestorePaths(this, tablePaths, pathIndexPath) ?? 0;
         _selectedNameTables = tablePaths?.ToArray();
         ResetPathLookup();
         return restored;
@@ -167,7 +167,7 @@ public sealed class IdxWpkFile : IPathMappedArchive
 
     private VfsEntryLookup? CreatePathLookup()
     {
-        if (IndexPath is null || PathMapping.Resolve(GameId) is not { } mapping)
+        if (IndexPath is null || Mapping is not { } mapping)
         {
             return null;
         }

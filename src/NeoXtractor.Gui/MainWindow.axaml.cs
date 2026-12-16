@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private readonly ThemeManager _theme = null!;
     private readonly ArchiveListViewModel _entries = new();
     private readonly ViewerWindows _viewerWindows = new();
+    private readonly MenuItem _pathMappingMenu = new() { IsEnabled = false, IsVisible = false };
     private bool _updatingTree;
     private ArchiveSession? _session;
     private Task _archiveOperation = Task.CompletedTask;
@@ -126,15 +127,7 @@ public partial class MainWindow : Window
             ToolsMenu.Items.Add(item);
         }
         ToolsMenu.Items.Add(new Separator());
-        // Hidden until a config whose game plugin provides the dialog is
-        // selected; the GUI itself has no built-in path mapping UI.
-        var id5 = new MenuItem
-        {
-            Header = "Path Mapping...",
-            IsEnabled = false,
-            IsVisible = false,
-        };
-        id5.Click += async (_, _) =>
+        _pathMappingMenu.Click += async (_, _) =>
         {
             if (IsArchiveBusy)
             {
@@ -143,14 +136,14 @@ public partial class MainWindow : Window
 
             try
             {
-                await (_archiveOperation = OpenId5WindowAsync());
+                await (_archiveOperation = OpenPathMappingAsync());
             }
             catch (Exception exception)
             {
                 Log.Error($"Path mapping failed: {exception.Message}");
                 if (!_closingRequested)
                 {
-                    await WindowDialogs.ShowMessageAsync(this, "ID5 Path Mapping", exception.Message, okOnly: true);
+                    await WindowDialogs.ShowMessageAsync(this, "Path Mapping", exception.Message, okOnly: true);
                 }
             }
             if (!_closingRequested)
@@ -158,7 +151,7 @@ public partial class MainWindow : Window
                 RefreshVisibleRows();
             }
         };
-        ToolsMenu.Items.Add(id5);
+        ToolsMenu.Items.Add(_pathMappingMenu);
     }
 
     private void RefreshConfigList()
@@ -208,20 +201,16 @@ public partial class MainWindow : Window
         OpenArchiveLabel.Text = folder ? "Open Folder" : "Open";
         ToolTip.SetTip(OpenArchiveButton, folder ? "Open a resource folder (Ctrl+O)" : "Open an archive or media file (Ctrl+O)");
 
-        if (ToolsMenu.Items.Count == 0 || ToolsMenu.Items[^1] is not MenuItem id5)
-        {
-            return;
-        }
-
-        var ui = GameUiExtensions.Find(_config?.GameId) as IGamePathMappingUiExtension;
-        var available = ui is not null && _config?.WwiseEventMap == true;
-        id5.IsVisible = available;
-        id5.IsEnabled = available;
-        if (ui is not null)
-        {
-            id5.Header = ui.PathMappingMenuTitle;
-        }
+        var ui = MappingUi;
+        _pathMappingMenu.IsVisible = ui is not null;
+        _pathMappingMenu.IsEnabled = ui is not null;
+        _pathMappingMenu.Header = ui?.PathMappingMenuTitle;
     }
+
+    private IGamePathMappingUiExtension? MappingUi =>
+        _config is { WwiseEventMap: true, GameId: { Length: > 0 } id } && PathMapping.ForGame(id) is not null
+            ? GameUiExtensions.Find(id) as IGamePathMappingUiExtension
+            : null;
 
     private async void OnConfigChanged(object? sender, SelectionChangedEventArgs e)
     {
@@ -423,7 +412,7 @@ public partial class MainWindow : Window
             RefreshVisibleRows();
 
             var expandWwise = _config?.WwiseEventMap == true && ArchiveScan.IsWwiseArchive(path) &&
-                session.Reader is IPathMappedArchive;
+                session.Reader is IPathMappedArchive { Mapping: not null };
             var scanRows = ArchiveScan.Plan(session.Reader, _entries, expandWwise);
             LoadingProgressBar.IsIndeterminate = false;
             LoadingProgressBar.Maximum = Math.Max(1, scanRows.Length);
@@ -1141,28 +1130,19 @@ public partial class MainWindow : Window
         new AboutWindow().ShowDialog(this);
     }
 
-    private async Task OpenId5WindowAsync()
+    private async Task OpenPathMappingAsync()
     {
-        if (_config?.WwiseEventMap != true)
+        if (MappingUi is not { } ui)
         {
-            await WindowDialogs.ShowMessageAsync(this, "ID5 Path Mapping",
-                "This feature is only available for Identity V configs "
-                + "(wwise_event_map enabled).", okOnly: true);
             return;
         }
-        // Mirrors the Qt dialog: without an IDX package there is nothing to map,
-        // and the event-hash row (with its .bin picker) would stay hidden because
-        // the window only treats wwise.idx as Wwise-scoped.
         if (_session is not { Reader: IPathMappedArchive idxFile } session || string.IsNullOrEmpty(idxFile.IndexPath))
         {
-            await WindowDialogs.ShowMessageAsync(this, "ID5 Path Mapping",
-                "Open an IDX package first.", okOnly: true);
+            await WindowDialogs.ShowMessageAsync(this, "Path Mapping", "Open an IDX package first.", okOnly: true);
             return;
         }
-        if (GameUiExtensions.Find(_config?.GameId) is not IGamePathMappingUiExtension ui)
+        if (!string.Equals(session.GameId, ui.GameId, StringComparison.OrdinalIgnoreCase) || idxFile.Mapping is null)
         {
-            await WindowDialogs.ShowMessageAsync(this, "ID5 Path Mapping",
-                "This game does not provide a path mapping dialog.", okOnly: true);
             return;
         }
 

@@ -28,7 +28,40 @@ public abstract class GamePlugin
         }
     }
 
-    internal void SealCapabilities() => _sealed = true;
+    // Legacy registration calls made by a synchronous Initialize belong to that plugin.
+    [ThreadStatic]
+    private static GamePlugin? _initializing;
+
+    internal static GamePlugin? Initializing => _initializing;
+
+    internal void InitializeAndSeal()
+    {
+        var previous = _initializing;
+        _initializing = this;
+        try
+        {
+            Initialize();
+            _sealed = true;
+        }
+        finally
+        {
+            _initializing = previous;
+        }
+    }
+
+    internal static bool TryRegisterDuringInitialization<T>(string gameId, T capability) where T : class
+    {
+        if (_initializing is not { } plugin)
+        {
+            return false;
+        }
+        if (!string.Equals(plugin.GameId, gameId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Plugin {plugin.GameId} cannot register a capability for {gameId}.");
+        }
+        plugin.RegisterCapability(capability);
+        return true;
+    }
 
     /// <summary>Explicit registrations take precedence over interfaces implemented by the plugin itself.</summary>
     public T? GetCapability<T>() where T : class =>
