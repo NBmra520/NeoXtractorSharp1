@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Images;
+using NeoXtractor.Core.Mapping;
 
 namespace NeoXtractor.Core.Cocos;
 
@@ -32,11 +33,12 @@ public sealed partial class CocosResourceResolver
 {
     private readonly IArchiveReader? _archive;
     private readonly Func<byte[], ImageData?>? _decodePng;
-    private readonly string? _sourcePath;
-    private readonly Dictionary<string, int> _fileCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<int, ImageData?> _imageCache = [];
-    private readonly Dictionary<(int Row, string Name), ImageData?> _spriteCache = [];
-    private readonly Dictionary<int, Dictionary<string, object?>?> _plistCache = [];
+    private readonly string _sourceDirectory;
+    private readonly string _packageRoot;
+    private Dictionary<string, int>? _visibleFiles;
+    private readonly Dictionary<string, CocosTexture?> _imageCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Path, string Name), ImageData?> _spriteCache = [];
+    private readonly Dictionary<string, Dictionary<string, object?>?> _plistCache = new(StringComparer.Ordinal);
 
     public CocosResourceResolver(
         IArchiveReader? archive,
@@ -45,7 +47,9 @@ public sealed partial class CocosResourceResolver
     {
         _archive = archive;
         _decodePng = decodePng;
-        _sourcePath = sourcePath;
+        _sourceDirectory = GetDirectory((sourcePath ?? "").Replace('\\', '/').TrimStart('/'));
+        _packageRoot = archive is IArchiveDependencySource && archive is IPathMappedArchive { IndexPath: { } index }
+            ? Path.GetFileNameWithoutExtension(index) : "";
     }
 
     public bool HasArchive => _archive is not null;
@@ -87,80 +91,75 @@ public sealed partial class CocosResourceResolver
         return Load(path);
     }
 
-    /// <summary>load: find the entry by name and decode it, caching by archive row.</summary>
-    public CocosTexture? Load(string relativePath)
+    public CocosTexture? Load(string relativePath) => Load(relativePath, _sourceDirectory);
+
+    private CocosTexture? Load(string relativePath, string directory)
     {
-        if (_archive is null || string.IsNullOrEmpty(relativePath))
+        foreach (var path in ResolvePaths(relativePath, directory))
         {
-            return null;
+            if (!_imageCache.TryGetValue(path, out var texture))
+            {
+                texture = ReadImage(path);
+                _imageCache[path] = texture;
+            }
+            if (texture is not null) return texture;
         }
-
-        int index = ResolveIndex(relativePath);
-        if (index < 0 || index >= _archive.FileCount)
-        {
-            return null;
-        }
-
-        if (_imageCache.TryGetValue(index, out ImageData? cached))
-        {
-            return cached is null ? null : new CocosTexture($"entry:{index}", cached);
-        }
-
-        ImageData? image = null;
-        try
-        {
-            image = Decode(ReadDependency(_archive, index));
-        }
-        catch (Exception)
-        {
-            image = null;
-        }
-
-        _imageCache[index] = image;
-        return image is null ? null : new CocosTexture($"entry:{index}", image);
+        return null;
     }
 
-    /// <summary>load_sprite_frame: crop one frame out of a .plist texture atlas.</summary>
+    private CocosTexture? ReadImage(string path)
+    {
+        var extension = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+        var stem = StripExtension(path);
+        foreach (var candidate in BuildExtensionCandidates(extension))
+        {
+            var key = stem + "." + candidate;
+            try
+            {
+                if (ReadFile(key) is { } file && Decode(file.Data, file.Extension) is { } image)
+                    return new CocosTexture("image:" + key, image);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or
+                InvalidOperationException or NotSupportedException or OverflowException)
+            {
+                // Other encodings of this texture may still be available.
+            }
+        }
+        return null;
+    }
+
     public CocosTexture? LoadSpriteFrame(string plistRelativePath, string spriteName)
     {
-        if (_archive is null || string.IsNullOrEmpty(plistRelativePath) || string.IsNullOrEmpty(spriteName))
+        if (string.IsNullOrEmpty(spriteName)) return null;
+        foreach (var path in ResolvePaths(plistRelativePath, _sourceDirectory))
         {
-            return null;
+            var key = (path, spriteName);
+            if (!_spriteCache.TryGetValue(key, out var sprite))
+            {
+                sprite = ExtractSpriteFrame(path, spriteName);
+                _spriteCache[key] = sprite;
+            }
+            if (sprite is not null) return new CocosTexture($"sprite:{path}:{spriteName}", sprite);
         }
-
-        int index = ResolveIndex(plistRelativePath);
-        if (index < 0 || index >= _archive.FileCount)
-        {
-            return null;
-        }
-
-        var cacheKey = (index, spriteName);
-        if (_spriteCache.TryGetValue(cacheKey, out ImageData? cached))
-        {
-            return cached is null ? null : new CocosTexture($"sprite:{index}:{spriteName}", cached);
-        }
-
-        ImageData? sprite = ExtractSpriteFrame(plistRelativePath, index, spriteName);
-        _spriteCache[cacheKey] = sprite;
-        return sprite is null ? null : new CocosTexture($"sprite:{index}:{spriteName}", sprite);
+        return null;
     }
 
     public void Clear()
     {
-        _fileCache.Clear();
+        _visibleFiles = null;
         _imageCache.Clear();
         _spriteCache.Clear();
         _plistCache.Clear();
     }
 
-    private ImageData? ExtractSpriteFrame(string plistRelativePath, int plistIndex, string spriteName)
+    private ImageData? ExtractSpriteFrame(string plistRelativePath, string spriteName)
     {
         if (_archive is null)
         {
             return null;
         }
 
-        Dictionary<string, object?>? atlas = LoadPlist(plistIndex);
+        Dictionary<string, object?>? atlas = LoadPlist(plistRelativePath);
         if (atlas is null ||
             !atlas.TryGetValue("frames", out object? framesValue) ||
             framesValue is not Dictionary<string, object?> frames)
@@ -188,9 +187,7 @@ public sealed partial class CocosResourceResolver
             atlasName = Path.GetFileNameWithoutExtension(plistRelativePath) + ".png";
         }
 
-        string directory = GetDirectory(plistRelativePath);
-        CocosTexture? atlasTexture = Load(string.IsNullOrEmpty(directory) ? atlasName : $"{directory}/{atlasName}")
-            ?? Load(atlasName);
+        var atlasTexture = Load(atlasName, GetDirectory(plistRelativePath));
         if (atlasTexture is null)
         {
             return null;
@@ -233,14 +230,14 @@ public sealed partial class CocosResourceResolver
             (int)Math.Round(sourceRect[1]));
     }
 
-    private Dictionary<string, object?>? LoadPlist(int index)
+    private Dictionary<string, object?>? LoadPlist(string path)
     {
         if (_archive is null)
         {
             return null;
         }
 
-        if (_plistCache.TryGetValue(index, out Dictionary<string, object?>? cached))
+        if (_plistCache.TryGetValue(path, out Dictionary<string, object?>? cached))
         {
             return cached;
         }
@@ -248,8 +245,8 @@ public sealed partial class CocosResourceResolver
         Dictionary<string, object?>? parsed = null;
         try
         {
-            ArchiveEntry entry = ReadDependency(_archive, index);
-            using var stream = new MemoryStream(entry.Data);
+            if (ReadFile(path) is not { } file) return _plistCache[path] = null;
+            using var stream = new MemoryStream(file.Data, writable: false);
             XDocument document = XDocument.Load(stream);
             XElement? plist = document.Root;
             XElement? dict = plist?.Elements().FirstOrDefault(element => element.Name.LocalName == "dict");
@@ -263,25 +260,70 @@ public sealed partial class CocosResourceResolver
             parsed = null;
         }
 
-        _plistCache[index] = parsed;
+        _plistCache[path] = parsed;
         return parsed;
     }
 
-    private static ArchiveEntry ReadDependency(IArchiveReader archive, int index)
+    private (byte[] Data, string Extension)? ReadFile(string path)
     {
-        var handle = archive.GetEntryHandle(index);
-        return handle.FindCached() is { DataReleased: false } cached ? cached : handle.Decode();
-    }
-
-    private ImageData? Decode(ArchiveEntry entry)
-    {
-        byte[] data = entry.Data;
-        if (data.Length == 0)
+        if (_archive is null) return null;
+        if (_archive is IArchiveDependencySource)
         {
-            return null;
+            // Keep the package prefix on the request. A folder such as common/ is
+            // relative to the UI package and must not select an unrelated index.
+            var data = _archive.ReadResource(path);
+            // Some atlas metadata retains mixed case after packaging lowercased filenames.
+            if (data is null)
+            {
+                var lower = path.ToLowerInvariant();
+                if (lower != path) data = _archive.ReadResource(lower);
+            }
+            return data is { Length: > 0 } ? (data, Path.GetExtension(path).TrimStart('.').ToLowerInvariant()) : null;
         }
 
-        string extension = entry.Extension.ToLowerInvariant();
+        var index = ResolveIndex(path);
+        if (index < 0 || index >= _archive.FileCount) return null;
+        var handle = _archive.GetEntryHandle(index);
+        var entry = handle.FindCached() is { DataReleased: false } cached ? cached : handle.Decode();
+        return entry.Data.Length > 0 ? (entry.Data, entry.Extension.ToLowerInvariant()) : null;
+    }
+
+    private IEnumerable<string> ResolvePaths(string reference, string directory)
+    {
+        if (_archive is null || string.IsNullOrWhiteSpace(reference)) yield break;
+        var path = reference.Trim().Replace('\\', '/');
+        if (path.Contains(':') || path.Contains('\0') || path.StartsWith("//", StringComparison.Ordinal)) yield break;
+        var root = _packageRoot.Length == 0 ? "" : _packageRoot + "/";
+        var absolute = path.StartsWith('/') || (root.Length > 0 && path.StartsWith(root, StringComparison.Ordinal));
+        path = path.TrimStart('/');
+        if (root.Length > 0 && path.StartsWith(root, StringComparison.Ordinal)) path = path[root.Length..];
+        if (root.Length > 0 && directory.StartsWith(root, StringComparison.Ordinal)) directory = directory[root.Length..];
+        else if (directory == _packageRoot) directory = "";
+
+        var local = absolute || directory.Length == 0 ? null : Normalize(directory + "/" + path);
+        if (local is not null) yield return root + local;
+        var fallback = Normalize(path);
+        if (fallback is not null && fallback != local) yield return root + fallback;
+    }
+
+    private static string? Normalize(string path)
+    {
+        var parts = new List<string>();
+        foreach (var part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == ".") continue;
+            if (part == "..")
+            {
+                if (parts.Count == 0) return null;
+                parts.RemoveAt(parts.Count - 1);
+            }
+            else parts.Add(part);
+        }
+        return parts.Count == 0 ? null : string.Join('/', parts);
+    }
+
+    private ImageData? Decode(byte[] data, string extension)
+    {
         bool compBlks = data.Length >= 8 && data.AsSpan(0, 8).SequenceEqual("CompBlks"u8);
         if (compBlks || extension is "cbk")
         {
@@ -303,150 +345,28 @@ public sealed partial class CocosResourceResolver
         }
     }
 
-    /// <summary>Finds the index of the entry whose name best matches the relative path.</summary>
-    private int ResolveIndex(string relativePath)
+    private int ResolveIndex(string path)
     {
-        if (_archive is null)
+        if (_archive is null) return -1;
+        var index = _archive.FindEntryByPathHash(path);
+        if (index >= 0) return index;
+        if (_visibleFiles is null)
         {
-            return -1;
+            _visibleFiles = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in _archive.EnumerateEntries())
+                _visibleFiles.TryAdd(entry.Info.Filename.Replace('\\', '/').TrimStart('/'), entry.Ordinal);
         }
-
-        string normalized = relativePath.Replace('\\', '/').Trim();
-        if (_fileCache.TryGetValue(normalized, out int cached))
-        {
-            return cached;
-        }
-
-        string withoutExtension = StripExtension(normalized);
-        if (withoutExtension.Length == 0)
-        {
-            return -1;
-        }
-
-        int exact = -1;
-        int suffix = -1;
-        int contains = -1;
-        foreach (var entry in _archive.EnumerateEntries())
-        {
-            var index = entry.Ordinal;
-            string filename = entry.Info.Filename.Replace('\\', '/');
-            string filenameWithoutExtension = StripExtension(filename);
-            if (string.Equals(filename, normalized, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(filenameWithoutExtension, withoutExtension, StringComparison.OrdinalIgnoreCase))
-            {
-                exact = index;
-                break;
-            }
-
-            if (suffix < 0 &&
-                (filename.EndsWith("/" + normalized, StringComparison.OrdinalIgnoreCase) ||
-                 filename.EndsWith("/" + withoutExtension, StringComparison.OrdinalIgnoreCase)))
-            {
-                suffix = index;
-            }
-
-            if (contains < 0 &&
-                filenameWithoutExtension.Contains(withoutExtension, StringComparison.OrdinalIgnoreCase))
-            {
-                contains = index;
-            }
-        }
-
-        int result = exact >= 0 ? exact : suffix >= 0 ? suffix : -1;
-        if (result < 0)
-        {
-            result = ResolveByHash(normalized);
-        }
-        if (result < 0)
-        {
-            result = contains;
-        }
-
-        _fileCache[normalized] = result;
-        return result;
+        return _visibleFiles.GetValueOrDefault(path, -1);
     }
 
-    private int ResolveByHash(string relativePath)
+    private static readonly string[] TextureExtensions =
+        ["dds", "png", "cbk", "jpg", "jpeg", "tga", "ktx", "astc", "pvr", "webp", "bmp"];
+
+    private static IEnumerable<string> BuildExtensionCandidates(string extension)
     {
-        if (_archive is null)
-        {
-            return -1;
-        }
-
-        string withoutExtension = StripExtension(relativePath);
-        string extension = Path.GetExtension(relativePath).TrimStart('.').ToLowerInvariant();
-        string sourceDirectory = GetDirectory((_sourcePath ?? string.Empty).Replace('\\', '/'));
-
-        var bases = new List<string>(3);
-        if (sourceDirectory.Length > 0)
-        {
-            bases.Add(sourceDirectory + "/" + withoutExtension);
-        }
-        bases.Add(withoutExtension.TrimStart('/'));
-
-        foreach (string candidateBase in bases)
-        {
-            foreach (string candidate in HashCandidates(candidateBase, extension))
-            {
-                var index = _archive.FindEntryByPathHash(candidate);
-                if (index >= 0)
-                {
-                    return index;
-                }
-            }
-        }
-
-        return -1;
-    }
-
-    /// <summary>Path string variants that the game may have hashed: package prefix kept or dropped, per extension.</summary>
-    private static IEnumerable<string> HashCandidates(string withoutExtension, string extension)
-    {
-        string[] extensions = BuildExtensionCandidates(extension);
-        foreach (string basePath in new[] { withoutExtension, DropFirstSegment(withoutExtension) })
-        {
-            if (basePath.Length == 0)
-            {
-                continue;
-            }
-            foreach (string candidateExtension in extensions)
-            {
-                yield return basePath + "." + candidateExtension;
-            }
-        }
-    }
-
-    private static string[] BuildExtensionCandidates(string extension)
-    {
-        var result = new List<string>(8);
-        void Add(string value)
-        {
-            if (value.Length == 0)
-            {
-                return;
-            }
-            foreach (string existing in result)
-            {
-                if (string.Equals(existing, value, StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-            }
-            result.Add(value);
-        }
-
-        Add(extension);
-        foreach (string known in new[] { "dds", "png", "cbk", "jpg", "jpeg", "tga", "plist", "csb" })
-        {
-            Add(known);
-        }
-        return [.. result];
-    }
-
-    private static string DropFirstSegment(string path)
-    {
-        int slash = path.IndexOf('/');
-        return slash >= 0 ? path[(slash + 1)..] : path;
+        if (extension.Length > 0) yield return extension;
+        foreach (var known in TextureExtensions)
+            if (known != extension) yield return known;
     }
 
     private static string StripExtension(string path)

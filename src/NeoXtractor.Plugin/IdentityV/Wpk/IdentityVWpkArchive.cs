@@ -342,13 +342,23 @@ public sealed class IdentityVWpkArchive : IPathMappedArchive, IArchiveEntryScann
 
         public ExactLookup(IdxWpkFile catalog, IReadOnlyList<string> tables, uint? primaryPackage)
         {
+            foreach (var (entry, index) in catalog.EnumerateEntries().Select((entry, index) => (entry, index)))
+            {
+                var hash = entry.Info.IndexHash;
+                if (string.IsNullOrEmpty(hash)) continue;
+                if (!_rows.TryAdd(hash, index) &&
+                    primaryPackage.HasValue && catalog.GetPackageId(index) == primaryPackage)
+                    _rows[hash] = index;
+            }
+
             foreach (var table in tables)
             {
                 try
                 {
                     // A second hash is mandatory before mounting a payload package.
                     var pairs = VfsHashTable.ReadRows(table)
-                        .Where(row => row.Item.HasValue)
+                        // Ignore obsolete name mappings whose payload is absent from this catalog.
+                        .Where(row => row.Item.HasValue && _rows.ContainsKey(row.Md5))
                         .GroupBy(row => (row.Key, row.Item!.Value));
                     foreach (var group in pairs)
                     {
@@ -362,15 +372,6 @@ public sealed class IdentityVWpkArchive : IPathMappedArchive, IArchiveEntryScann
                 {
                     Log.Warning($"Exact WPK name index skipped: {Path.GetFileName(table)} ({e.Message})");
                 }
-            }
-
-            foreach (var (entry, index) in catalog.EnumerateEntries().Select((entry, index) => (entry, index)))
-            {
-                var hash = entry.Info.IndexHash;
-                if (string.IsNullOrEmpty(hash)) continue;
-                if (!_rows.TryAdd(hash, index) &&
-                    primaryPackage.HasValue && catalog.GetPackageId(index) == primaryPackage)
-                    _rows[hash] = index;
             }
         }
 
