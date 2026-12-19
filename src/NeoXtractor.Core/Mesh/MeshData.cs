@@ -2,6 +2,9 @@ using System.Globalization;
 
 namespace NeoXtractor.Core.Mesh;
 
+/// <summary>Contiguous vertex and face ranges for a source submesh.</summary>
+public readonly record struct MeshPart(int FirstVertex, int VertexCount, int FirstFace, int FaceCount);
+
 /// <summary>Represents the mesh part of a full mesh file (port of Mesh in mesh_loader/types.py).</summary>
 public sealed class Mesh
 {
@@ -16,6 +19,8 @@ public sealed class Mesh
     public List<int[]> Face { get; } = [];
 
     public List<double[]> Uv { get; } = [];
+
+    public List<MeshPart> Parts { get; } = [];
 
     /// <summary>Additional UV sets in the same per-vertex order as <see cref="Uv"/>.</summary>
     public List<List<double[]>> AdditionalUvLayers { get; } = [];

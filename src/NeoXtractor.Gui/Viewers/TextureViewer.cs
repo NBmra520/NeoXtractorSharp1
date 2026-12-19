@@ -245,7 +245,7 @@ public sealed class TextureViewer : ViewerBase
         }
     }
 
-    private static ImageData ConvertEntry(byte[] data, string extension)
+    internal static ImageData ConvertEntry(byte[] data, string extension)
     {
         var kernel = TextureConverter.Supports(data, extension);
         return kernel ? TextureConverter.Convert(data, extension) : DecodeStandardImage(data);

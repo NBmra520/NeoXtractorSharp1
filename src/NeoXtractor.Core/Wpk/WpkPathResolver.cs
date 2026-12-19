@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Infrastructure;
 
 namespace NeoXtractor.Core.Wpk;
@@ -10,9 +11,10 @@ namespace NeoXtractor.Core.Wpk;
 public sealed class WpkPathResolver
 {
     private readonly IdxWpkFile _reader;
-    private readonly Dictionary<string, FileStream?> _handleCache = [];
+    private readonly IDependencyMountSession<uint, FileStream> _payloads =
+        new DependencyMountSession<uint, FileStream>(cacheMisses: true);
     private readonly Dictionary<string, string> _slotDirCache = [];
-    private readonly HashSet<string> _failedOpens = [];
+    private readonly HashSet<uint> _failedOpens = [];
     private readonly Lock _gate = new();
 
     public WpkPathResolver(IdxWpkFile reader) => _reader = reader;
@@ -160,37 +162,32 @@ public sealed class WpkPathResolver
 
     public FileStream? GetWpkHandle(uint pkgId)
     {
-        var key = $"{pkgId}";
         lock (_gate)
         {
-            if (_handleCache.TryGetValue(key, out var cached))
-            {
-                return cached;
-            }
+            return _payloads.GetOrMount(pkgId, OpenPayload);
+        }
+    }
 
-            var wpkPath = FindWpkPath(pkgId);
-            if (!File.Exists(wpkPath))
-            {
-                Log.Warning($"WPK not found for package 0x{pkgId:X}: {wpkPath}");
-                _handleCache[key] = null;
-                return null;
-            }
+    private FileStream? OpenPayload(uint pkgId)
+    {
+        var wpkPath = FindWpkPath(pkgId);
+        if (!File.Exists(wpkPath))
+        {
+            Log.Warning($"WPK not found for package 0x{pkgId:X}: {wpkPath}");
+            return null;
+        }
 
-            FileStream handle;
-            try
-            {
-                // Retry the open on later rows, but wait out sharing violations only once.
-                handle = SharedFile.OpenRead(wpkPath, retrySharingViolations: !_failedOpens.Contains(key));
-            }
-            catch (IOException)
-            {
-                _failedOpens.Add(key);
-                throw;
-            }
-
-            _failedOpens.Remove(key);
-            _handleCache[key] = handle;
+        try
+        {
+            // Retry the open on later rows, but wait out sharing violations only once.
+            var handle = SharedFile.OpenRead(wpkPath, retrySharingViolations: !_failedOpens.Contains(pkgId));
+            _failedOpens.Remove(pkgId);
             return handle;
+        }
+        catch (IOException)
+        {
+            _failedOpens.Add(pkgId);
+            throw;
         }
     }
 
@@ -198,12 +195,8 @@ public sealed class WpkPathResolver
     {
         lock (_gate)
         {
-            foreach (var handle in _handleCache.Values)
-            {
-                handle?.Dispose();
-            }
-            _handleCache.Clear();
             _failedOpens.Clear();
+            _payloads.Clear();
         }
     }
 }

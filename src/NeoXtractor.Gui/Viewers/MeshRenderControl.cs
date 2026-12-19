@@ -11,6 +11,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
 using NeoXtractor.Core.Infrastructure;
+using NeoXtractor.Core.Images;
 using NeoXtractor.Core.Mesh;
 using NeoXtractor.Gui.Theme;
 
@@ -36,6 +37,10 @@ public sealed class MeshRenderControl : Control
     private static readonly int GridSteps = 10;
 
     private MeshData? _mesh;
+    private ImageData?[]? _faceTextures;
+    private ImageData?[]? _triangleTextures;
+    private Vector2[] _uv = [];
+    private int[] _visibleSourceTriangle = [];
 
     // Flattened geometry, rebuilt whenever a mesh is loaded.
     private float[] _positions = [];
@@ -101,13 +106,15 @@ public sealed class MeshRenderControl : Control
         Pan,
     }
 
-    public MeshRenderControl()
+    public MeshRenderControl() : this(true) { }
+
+    internal MeshRenderControl(bool allowGpu)
     {
         Focusable = true;
         ClipToBounds = true;
 
         var preference = Environment.GetEnvironmentVariable("NEOXT_MESH_GPU");
-        _gpuRequested = !string.Equals(preference, "0", StringComparison.OrdinalIgnoreCase)
+        _gpuRequested = allowGpu && !string.Equals(preference, "0", StringComparison.OrdinalIgnoreCase)
                         && !string.Equals(preference, "off", StringComparison.OrdinalIgnoreCase);
 
         _overlay = new MeshOverlay(this) { IsHitTestVisible = false };
@@ -207,16 +214,27 @@ public sealed class MeshRenderControl : Control
 
     public bool DrawText { get; set; } = true;
 
-    public void LoadMesh(MeshData? mesh)
+    public void LoadMesh(MeshData? mesh) => LoadMesh(mesh, null);
+
+    private byte _alphaCutoff;
+
+    internal void LoadMesh(MeshData? mesh, ImageData?[]? faceTextures, byte alphaCutoff = 0)
     {
         _mesh = mesh;
+        _faceTextures = faceTextures;
+        _alphaCutoff = alphaCutoff;
         BuildGeometry();
+        _overlay.InvalidateVisual();
         InvalidateVisual();
     }
 
     public void UnloadMesh()
     {
         _mesh = null;
+        _faceTextures = null;
+        _triangleTextures = null;
+        _uv = [];
+        _visibleSourceTriangle = [];
         _positions = [];
         _normals = [];
         _triangles = [];
@@ -236,6 +254,7 @@ public sealed class MeshRenderControl : Control
         _lineMinY = [];
         _lineMaxY = [];
         _glGeometryDirty = true;
+        _overlay.InvalidateVisual();
         InvalidateVisual();
     }
 
@@ -319,6 +338,15 @@ public sealed class MeshRenderControl : Control
         }
 
         var triangles = new int[triCount * 3];
+        _uv = [];
+        _triangleTextures = null;
+        if (_faceTextures?.Length == faceCount && _mesh.HasUvs)
+        {
+            _triangleTextures = new ImageData?[triCount];
+            _uv = _mesh.Mesh.Uv.Select(uv => uv.Length >= 2 &&
+                double.IsFinite(uv[0]) && double.IsFinite(uv[1])
+                ? new Vector2((float)uv[0], (float)uv[1]) : Vector2.Zero).ToArray();
+        }
         var cursor = 0;
         var maxIndex = 0;
         for (var i = 0; i < faceCount; i++)
@@ -338,6 +366,9 @@ public sealed class MeshRenderControl : Control
                 {
                     continue;
                 }
+                // Preserve the face's source material even when a polygon fans out.
+                if (_triangleTextures is not null)
+                    _triangleTextures[cursor / 3] = _faceTextures![i];
                 // Swap the first two indices like ProcessedMeshData does.
                 triangles[cursor++] = b;
                 triangles[cursor++] = a;
@@ -994,6 +1025,7 @@ public sealed class MeshRenderControl : Control
             _visibleShade = new float[triCount];
             _visibleMinY = new int[triCount];
             _visibleMaxY = new int[triCount];
+            _visibleSourceTriangle = new int[triCount];
         }
 
         var width = _pixelWidth;
@@ -1060,6 +1092,7 @@ public sealed class MeshRenderControl : Control
             }
 
             var slot = count * 3;
+            _visibleSourceTriangle[count] = t;
             _visibleIndex[slot] = ia;
             _visibleIndex[slot + 1] = ib;
             _visibleIndex[slot + 2] = ic;
@@ -1154,6 +1187,12 @@ public sealed class MeshRenderControl : Control
         var stepW1 = (y2 - y0) * invArea;
         var stepW2 = (y0 - y1) * invArea;
         var color = unchecked((int)(0xFF000000u | ((uint)_visibleShade[v] * 0x010101u)));
+        var texture = _triangleTextures?[_visibleSourceTriangle[v]];
+        var textureShade = _visibleShade[v] / 204f;
+        var perspectiveTexture = texture is not null && _camera.Perspective;
+        var uv0 = texture is null ? default : _uv[ia] * (perspectiveTexture ? z0 : 1f);
+        var uv1 = texture is null ? default : _uv[ib] * (perspectiveTexture ? z1 : 1f);
+        var uv2 = texture is null ? default : _uv[ic] * (perspectiveTexture ? z2 : 1f);
 
         for (var y = minY; y <= maxY; y++)
         {
@@ -1179,8 +1218,27 @@ public sealed class MeshRenderControl : Control
                     continue;
                 }
 
+                if (texture is not null)
+                {
+                    var uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+                    if (perspectiveTexture) uv /= inverseW;
+                    var u = uv.X - MathF.Floor(uv.X);
+                    var t = uv.Y - MathF.Floor(uv.Y);
+                    var tx = Math.Clamp((int)(u * texture.Width), 0, texture.Width - 1);
+                    var ty = Math.Clamp((int)(t * texture.Height), 0, texture.Height - 1);
+                    var offset = (ty * texture.Width + tx) * 4;
+                    var rgba = texture.Rgba;
+                    if (rgba[offset + 3] < _alphaCutoff) continue;
+                    var red = (uint)(rgba[offset] * textureShade);
+                    var green = (uint)(rgba[offset + 1] * textureShade);
+                    var blue = (uint)(rgba[offset + 2] * textureShade);
+                    pixels[index] = unchecked((int)(0xFF000000u | (red << 16) | (green << 8) | blue));
+                }
+                else
+                {
+                    pixels[index] = color;
+                }
                 depth[index] = inverseW;
-                pixels[index] = color;
             }
         }
     }

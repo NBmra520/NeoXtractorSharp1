@@ -36,6 +36,9 @@ public sealed class IdxWpkFile : IPathMappedArchive, IArchiveEntryScanner
 
     public IEnumerable<ArchiveEntryHandle> EnumerateEntries() => ArchiveEntryHandle.FromIndex(this);
 
+    /// <summary>Package number recorded by the IDX for a row (zero for a standalone WPK).</summary>
+    public uint GetPackageId(int index) => Indices[index].PkgId;
+
     /// <summary>Plugin id of the game this package belongs to, when known.</summary>
     public string? GameId { get; }
     public IGameMappingSupport? Mapping { get; }

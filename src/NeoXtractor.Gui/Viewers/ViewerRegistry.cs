@@ -9,6 +9,7 @@ public static class ViewerRegistry
         () => new CodeEditorViewer(),
         () => new TextureViewer(),
         () => new MeshViewer(),
+        () => new GimViewer(),
         () => new AudioBankViewer(),
         () => new AudioViewer(),
         () => new VideoViewer(),
@@ -18,11 +19,18 @@ public static class ViewerRegistry
 
     public static List<ViewerBase> CreateAll() => Factories.Select(factory => factory()).ToList();
 
-    public static int FindBestViewerIndex(IReadOnlyList<ViewerBase> viewers, string extension, bool isText)
+    public static int FindBestViewerIndex(IReadOnlyList<ViewerBase> viewers, string extension, bool isText,
+        string? sourceExtension = null)
     {
         var normalized = extension.TrimStart('.').ToLowerInvariant();
+        if (normalized == "gim" || string.Equals(sourceExtension?.TrimStart('.'), "gim", StringComparison.OrdinalIgnoreCase))
+        {
+            for (var index = 0; index < viewers.Count; index++)
+                if (viewers[index] is GimViewer { Available: true }) return index;
+        }
         for (var i = 0; i < viewers.Count; i++)
         {
+            if (viewers[i] is GimViewer) continue;
             if (viewers[i].Accepts(normalized))
             {
                 return i;

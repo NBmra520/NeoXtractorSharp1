@@ -189,7 +189,7 @@ public sealed class PreviewPanel : UserControl
         UpdateActions();
 
         var isText = entry.DataFlags.HasFlag(ArchiveEntryDataFlags.Text);
-        index = ViewerRegistry.FindBestViewerIndex(_viewers, entry.Extension, isText);
+        index = ViewerRegistry.FindBestViewerIndex(_viewers, entry.Extension, isText, entry.SourceExtension);
         if (index >= 0)
         {
             return true;

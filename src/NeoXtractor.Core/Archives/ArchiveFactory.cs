@@ -46,6 +46,8 @@ public static class ArchiveFactory
         var plugin = wpkOptions?.GameId is { Length: > 0 } id ? GamePlugins.Get(id) : null;
         if (Directory.Exists(path))
         {
+            if (plugin?.GetCapability<IArchiveSourcePolicy>() is { AllowLooseFolder: false })
+                throw new InvalidDataException($"{plugin.DisplayName} does not open loose resource folders.");
             return plugin?.GetCapability<IFolderArchiveProvider>() is { } folder
                 ? folder.OpenFolder(path)
                 : new FolderArchiveReader(path, plugin?.GetCapability<ILooseFileDecoder>());
@@ -65,6 +67,11 @@ public static class ArchiveFactory
         if (magic.SequenceEqual(WpkConstants.IdxMagic) || magic.SequenceEqual(WpkConstants.WpkMagic))
         {
             var wpk = wpkOptions ?? new WpkOpenOptions();
+            if (plugin?.GetCapability<IWpkArchiveProvider>() is { } provider)
+            {
+                return magic.SequenceEqual(WpkConstants.IdxMagic)
+                    ? provider.OpenIdx(path, wpk) : provider.OpenWpk(path, wpk);
+            }
             return new IdxWpkFile(path, wpk.MergeCounterpart, wpk.RestorePaths, wpk.GameId);
         }
 

@@ -39,6 +39,10 @@ internal sealed class Id5FloatMeshParser : IMeshParser
         var vertexCount = header.VertexCount;
         var faceCount = header.FaceCount;
 
+        if (header.Submeshes.Sum(part => (long)part.VertexCount) != vertexCount ||
+            header.Submeshes.Sum(part => (long)part.FaceCount) != faceCount)
+            throw new InvalidDataException("Submesh totals do not match the geometry.");
+
         long uvTotal = 0;
         long colorTotal = 0;
         foreach (var submesh in header.Submeshes)
@@ -115,11 +119,38 @@ internal sealed class Id5FloatMeshParser : IMeshParser
         }
 
         var uvStart = (int)uvOffset;
-        for (var i = 0; i < uvTotal; i++)
+        var firstVertex = 0;
+        var firstFace = 0;
+        var uvLayers = header.Submeshes.Max(part => part.UvLayers);
+        // Extra layers are optional; do not allocate an unbounded number of
+        // full-size placeholder arrays for sparse per-part streams.
+        var extraLayers = Math.Clamp(uvLayers - 1, 0, 8);
+        for (var layer = 0; layer < extraLayers; layer++)
+            mesh.AdditionalUvLayers.Add([]);
+        foreach (var part in header.Submeshes)
         {
-            var u = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(uvStart + i * 8, 4));
-            var v = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(uvStart + i * 8 + 4, 4));
-            mesh.Uv.Add([float.IsFinite(u) ? u : 0.0, float.IsFinite(v) ? v : 0.0]);
+            var partVertices = checked((int)part.VertexCount);
+            var partFaces = checked((int)part.FaceCount);
+            mesh.Parts.Add(new MeshPart(firstVertex, partVertices, firstFace, partFaces));
+            for (var layer = 0; uvLayers > 0 && layer <= extraLayers; layer++)
+            {
+                var uv = layer == 0 ? mesh.Uv : mesh.AdditionalUvLayers[layer - 1];
+                for (var vertex = 0; vertex < partVertices; vertex++)
+                {
+                    if (layer >= part.UvLayers)
+                    {
+                        uv.Add([0.0, 0.0]);
+                        continue;
+                    }
+                    var offset = uvStart + (layer * partVertices + vertex) * 8;
+                    var u = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset, 4));
+                    var v = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset + 4, 4));
+                    uv.Add([float.IsFinite(u) ? u : 0.0, float.IsFinite(v) ? v : 0.0]);
+                }
+            }
+            uvStart += partVertices * part.UvLayers * 8;
+            firstVertex += partVertices;
+            firstFace += partFaces;
         }
 
         var bones = new Bones
