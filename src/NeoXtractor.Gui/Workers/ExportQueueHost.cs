@@ -1,4 +1,3 @@
-using System.IO.Pipes;
 using NeoXtractor.Core.Archives;
 
 namespace NeoXtractor.Gui.Workers;
@@ -20,16 +19,14 @@ internal sealed class ExportQueueHost : IDisposable
     private bool _running;
     private bool _stopping;
 
-    public static void Run(string name)
+    public static void Run(Stream input, Stream output)
     {
-        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
-        pipe.Connect(30000);
         using var host = new ExportQueueHost();
         try
         {
             while (true)
             {
-                var request = WorkerWire.Read<WorkerRequest>(pipe);
+                var request = WorkerWire.Read<WorkerRequest>(input);
                 if (request.Operation == "cancel") continue;
                 WorkerReply reply;
                 try
@@ -48,10 +45,10 @@ internal sealed class ExportQueueHost : IDisposable
                 {
                     reply = new WorkerReply(request.Id, WorkerWire.Value<object?>(null), exception.Message);
                 }
-                WorkerWire.Write(pipe, reply);
-                WorkerWire.WriteBytes(pipe, null);
-                WorkerWire.WriteBytes(pipe, null);
-                pipe.Flush();
+                WorkerWire.Write(output, reply);
+                WorkerWire.WriteBytes(output, null);
+                WorkerWire.WriteBytes(output, null);
+                output.Flush();
                 if (request.Operation == "stop") break;
             }
         }

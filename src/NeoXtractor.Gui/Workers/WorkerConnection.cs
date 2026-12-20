@@ -1,13 +1,12 @@
 using System.Diagnostics;
-using System.IO.Pipes;
-using System.Reflection;
 using System.Text.Json;
 
 namespace NeoXtractor.Gui.Workers;
 
 internal sealed class WorkerConnection : IDisposable
 {
-    private readonly NamedPipeServerStream _pipe;
+    private readonly Stream _input;
+    private readonly Stream _output;
     private readonly Process _process;
     private readonly SemaphoreSlim _calls = new(1, 1);
     private readonly Lock _writes = new();
@@ -15,41 +14,41 @@ internal sealed class WorkerConnection : IDisposable
 
     public int ProcessId => _process.Id;
 
-    private WorkerConnection(NamedPipeServerStream pipe, Process process)
+    private WorkerConnection(Process process)
     {
-        _pipe = pipe;
         _process = process;
+        _input = process.StandardOutput.BaseStream;
+        _output = process.StandardInput.BaseStream;
     }
 
-    public static async Task<WorkerConnection> StartAsync(CancellationToken token, string mode = "--archive-worker")
-    {
-        var name = $"neoxtractor-{Guid.NewGuid():N}";
-        var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        Process? process = null;
-        try
+    public static Task<WorkerConnection> StartAsync(CancellationToken token, string mode = "--archive-worker") =>
+        Task.Run(() =>
         {
+            token.ThrowIfCancellationRequested();
             var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the application.");
-            var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
-            if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
+            var start = new ProcessStartInfo(executable)
             {
-                start.ArgumentList.Add(Assembly.GetEntryAssembly()!.Location);
-            }
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true
+            };
+            if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
+                start.ArgumentList.Add(typeof(WorkerConnection).Assembly.Location);
             start.ArgumentList.Add(mode);
-            start.ArgumentList.Add(name);
-            process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the archive worker.");
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            await pipe.WaitForConnectionAsync(timeout.Token).ConfigureAwait(false);
-            return new WorkerConnection(pipe, process);
-        }
-        catch
-        {
-            pipe.Dispose();
-            Stop(process);
-            throw;
-        }
-    }
+            var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the worker.");
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                return new WorkerConnection(process);
+            }
+            catch
+            {
+                process.StandardInput.Close();
+                Stop(process);
+                throw;
+            }
+        }, token);
 
     public T Call<T>(string operation, object? arguments = null, CancellationToken token = default,
         Action<JsonElement>? progress = null) =>
@@ -73,9 +72,9 @@ internal sealed class WorkerConnection : IDisposable
             });
             while (true)
             {
-                var reply = WorkerWire.Read<WorkerReply>(_pipe);
-                var data = WorkerWire.ReadBytes(_pipe);
-                var source = WorkerWire.ReadBytes(_pipe);
+                var reply = WorkerWire.Read<WorkerReply>(_input);
+                var data = WorkerWire.ReadBytes(_input);
+                var source = WorkerWire.ReadBytes(_input);
                 if (reply.Id != id) throw new InvalidDataException("Mismatched worker response.");
                 if (reply.Progress)
                 {
@@ -94,8 +93,8 @@ internal sealed class WorkerConnection : IDisposable
     {
         lock (_writes)
         {
-            WorkerWire.Write(_pipe, request);
-            _pipe.Flush();
+            WorkerWire.Write(_output, request);
+            _output.Flush();
         }
     }
 
@@ -106,7 +105,8 @@ internal sealed class WorkerConnection : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            _pipe.Dispose();
+            _output.Dispose();
+            _input.Dispose();
             Stop(_process);
         }
         finally { _calls.Release(); }

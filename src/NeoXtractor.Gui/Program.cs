@@ -10,14 +10,15 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        if (args is ["--archive-worker", var pipeName])
+        if (args is ["--archive-worker" or "--export-queue-worker"])
         {
-            Workers.ArchiveWorkerHost.Run(pipeName);
-            return;
-        }
-        if (args is ["--export-queue-worker", var queuePipe])
-        {
-            Workers.ExportQueueHost.Run(queuePipe);
+            using var input = Console.OpenStandardInput();
+            using var output = Console.OpenStandardOutput();
+            Console.SetOut(Console.Error);
+            if (args[0] == "--archive-worker")
+                Workers.ArchiveWorkerHost.Run(input, output);
+            else
+                Workers.ExportQueueHost.Run(input, output);
             return;
         }
         TrySetConsoleEncoding();

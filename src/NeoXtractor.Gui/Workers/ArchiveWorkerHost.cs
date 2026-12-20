@@ -1,11 +1,10 @@
-using System.IO.Pipes;
 using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Mapping;
 using NeoXtractor.Gui.Archives;
 
 namespace NeoXtractor.Gui.Workers;
 
-internal sealed class ArchiveWorkerHost(NamedPipeClientStream pipe) : IDisposable
+internal sealed class ArchiveWorkerHost(Stream input, Stream output) : IDisposable
 {
     private IArchiveReader? _reader;
     private IWwiseMapping? _wwise;
@@ -13,11 +12,9 @@ internal sealed class ArchiveWorkerHost(NamedPipeClientStream pipe) : IDisposabl
 
     private IArchiveReader Reader => _reader ?? throw new InvalidOperationException("No archive is open.");
 
-    public static void Run(string name)
+    public static void Run(Stream input, Stream output)
     {
-        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
-        pipe.Connect(30000);
-        using var host = new ArchiveWorkerHost(pipe);
+        using var host = new ArchiveWorkerHost(input, output);
         host.Listen();
     }
 
@@ -30,7 +27,7 @@ internal sealed class ArchiveWorkerHost(NamedPipeClientStream pipe) : IDisposabl
         {
             while (true)
             {
-                var request = WorkerWire.Read<WorkerRequest>(pipe);
+                var request = WorkerWire.Read<WorkerRequest>(input);
                 if (request.Operation == "cancel")
                 {
                     if (request.Id == active) cancellation?.Cancel();
@@ -58,10 +55,10 @@ internal sealed class ArchiveWorkerHost(NamedPipeClientStream pipe) : IDisposabl
     {
         void Reply<T>(T value, byte[]? data = null, byte[]? source = null, bool progress = false)
         {
-            WorkerWire.Write(pipe, new WorkerReply(request.Id, WorkerWire.Value(value), Progress: progress));
-            WorkerWire.WriteBytes(pipe, data);
-            WorkerWire.WriteBytes(pipe, source);
-            pipe.Flush();
+            WorkerWire.Write(output, new WorkerReply(request.Id, WorkerWire.Value(value), Progress: progress));
+            WorkerWire.WriteBytes(output, data);
+            WorkerWire.WriteBytes(output, source);
+            output.Flush();
         }
         T Args<T>() => WorkerWire.Get<T>(request.Arguments);
 
@@ -164,10 +161,10 @@ internal sealed class ArchiveWorkerHost(NamedPipeClientStream pipe) : IDisposabl
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            WorkerWire.Write(pipe, new WorkerReply(request.Id, WorkerWire.Value<object?>(null), exception.Message));
-            WorkerWire.WriteBytes(pipe, null);
-            WorkerWire.WriteBytes(pipe, null);
-            pipe.Flush();
+            WorkerWire.Write(output, new WorkerReply(request.Id, WorkerWire.Value<object?>(null), exception.Message));
+            WorkerWire.WriteBytes(output, null);
+            WorkerWire.WriteBytes(output, null);
+            output.Flush();
         }
     }
 

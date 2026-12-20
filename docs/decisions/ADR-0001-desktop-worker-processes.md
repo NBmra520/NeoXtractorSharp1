@@ -9,8 +9,9 @@ switching archives. File selection is tied to the visible list.
 ## Decision
 
 The desktop executable supports a private headless `--archive-worker` mode.
-It does not initialize Avalonia. A named pipe restricted to the current user
-carries length-prefixed messages and separate binary payloads. The desktop
+The worker starts without initializing Avalonia. The parent redirects the
+child’s standard streams for length-prefixed messages and separate binary
+payloads. Worker logs go to standard error. The desktop
 uses a remote reader facade; only index/scan metadata and requested preview
 or dependency bytes cross the pipe. A worker owns the actual Core reader,
 plugins, payload caches and mounted package handles.
