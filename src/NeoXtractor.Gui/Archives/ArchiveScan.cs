@@ -3,6 +3,7 @@ using NeoXtractor.Core.Formats;
 using NeoXtractor.Core.Mapping;
 using NeoXtractor.Gui.Filter;
 using NeoXtractor.Gui.ViewModels;
+using NeoXtractor.Gui.Workers;
 
 namespace NeoXtractor.Gui.Archives;
 
@@ -12,7 +13,7 @@ internal static class ArchiveScan
         string.Equals(Path.GetFileNameWithoutExtension(path), "wwise", StringComparison.OrdinalIgnoreCase);
 
     public static int[] Plan(IArchiveReader reader, ArchiveListViewModel entries, bool expandWwise) =>
-        entries.Rows.Where(row => !reader.CanDecodeConcurrently ||
+        entries.Rows.Where(row => (reader is RemoteArchiveReader remote ? remote.RequiresOrderedScan : !reader.CanDecodeConcurrently) ||
             NeedsInitialScan(row.DisplayName, row.IndexedName, expandWwise) ||
             entries.NeedsContentToFilter(row)).Select(row => row.Row).ToArray();
 
@@ -49,6 +50,24 @@ internal static class ArchiveScan
         IArchiveReader reader, IReadOnlyList<int> indices, CancellationToken cancellationToken,
         Action<int>? reportProgress = null)
     {
+        if (reader is RemoteArchiveReader remote)
+        {
+            var found = new HashSet<ArchiveEntry>(ReferenceEqualityComparer.Instance);
+            var completed = 0;
+            foreach (var batch in indices.Chunk(512))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                remote.Scan(batch, cancellationToken);
+                foreach (var index in batch)
+                {
+                    if (remote.HasBipedHead(index) && remote.FindEntryById(index) is { } match) found.Add(match);
+                }
+                completed += batch.Length;
+                reportProgress?.Invoke(completed);
+            }
+            return found;
+        }
+
         var matches = new HashSet<ArchiveEntry>(ReferenceEqualityComparer.Instance);
         foreach (var index in indices)
         {
@@ -81,6 +100,8 @@ internal static class ArchiveScan
         bool dedupeMedia, CancellationToken cancellationToken) =>
         session.RunAsync((reader, token) =>
         {
+            if (reader is RemoteArchiveReader remote)
+                return remote.InitializeWwise(path, dedupeMedia, token);
             var archive = (IPathMappedArchive)reader;
             var mapping = LoadWwiseMapping(archive, path, dedupeMedia, token);
             if (!reader.CanReloadEntries)
@@ -98,7 +119,7 @@ internal static class ArchiveScan
             return mapping;
         }, cancellationToken);
 
-    private static IWwiseMapping? LoadWwiseMapping(
+    internal static IWwiseMapping? LoadWwiseMapping(
         IPathMappedArchive archive, string path, bool dedupeMedia, CancellationToken cancellationToken)
     {
         var mapping = archive.Mapping?.CreateWwiseMapping();

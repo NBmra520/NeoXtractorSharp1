@@ -3,12 +3,13 @@ using NeoXtractor.Core.Audio;
 using NeoXtractor.Core.Infrastructure;
 using NeoXtractor.Gui.Models;
 using NeoXtractor.Gui.Settings;
+using NeoXtractor.Gui.Workers;
 
 namespace NeoXtractor.Gui.Archives;
 
 internal enum ExportMode { Extract, Raw, Audio, NbsVideo, NbsAudio }
 
-internal sealed record ArchiveExportPlan(string Title, ArchiveExportOptions Options, ArchiveExportItem[] Items)
+internal sealed record ArchiveExportPlan(string Title, ArchiveExportOptions Options, ExportSelection[] Items)
 {
     public static ArchiveExportPlan Create(IEnumerable<EntryRow> rows, ExportMode mode, SettingsManager settings)
     {
@@ -39,8 +40,8 @@ internal sealed record ArchiveExportPlan(string Title, ArchiveExportOptions Opti
                 _ => null
             }
         };
-        var items = selected.Select(row => new ArchiveExportItem(row.Handle, row.DisplayName, row.Entry,
-            $"unknown_file_{row.Row}")).ToArray();
+        var items = selected.Select(row => new ExportSelection(row.Row, row.DisplayName, row.Entry?.Filename,
+            $"unknown_file_{row.Row}", row.Handle.Info)).ToArray();
         return new ArchiveExportPlan(title, options, items);
     }
 
@@ -59,50 +60,118 @@ internal sealed record ArchiveExportPlan(string Title, ArchiveExportOptions Opti
         row.IndexedName.EndsWith(".nbs", StringComparison.OrdinalIgnoreCase);
 }
 
+internal sealed class ExportTaskItem(string archive, string destination, string title, int total)
+{
+    public string Archive { get; } = archive;
+    public string Destination { get; } = destination;
+    public string Title { get; } = title;
+    public int Total { get; } = total;
+    public int Completed { get; set; }
+    public int? WorkerProcessId { get; set; }
+    public string Status { get; set; } = "Queued";
+    public IReadOnlyList<string> Failures { get; set; } = [];
+    public bool IsActive => Status is "Queued" or "Running" or "Cancelling";
+    public string Summary => $"{Path.GetFileName(Archive)} · {Title} · {Completed:N0}/{Total:N0} · {Status}";
+    internal CancellationTokenSource Cancellation { get; } = new();
+}
+
 internal sealed class ArchiveExportController
 {
-    private CancellationTokenSource? _cancellation;
+    private readonly Queue<(ExportTaskItem Task, ExportRecipe Recipe)> _queue = new();
+    private readonly List<ExportTaskItem> _tasks = [];
+    private Task _pump = Task.CompletedTask;
+    private bool _pumping;
+    private bool _stopping;
 
-    public void Cancel() => _cancellation?.Cancel();
+    public IReadOnlyList<ExportTaskItem> Tasks => _tasks;
+    public event Action? Changed;
+    public bool HasActiveTasks => _tasks.Any(task => task.IsActive);
 
-    public async Task<IReadOnlyList<string>> RunAsync(ArchiveSession session, ArchiveExportPlan plan,
-        string destination, IProgress<ArchiveExportUpdate> progress)
+    public void Enqueue(ArchiveSession session, ArchiveExportPlan plan, string destination)
     {
-        if (_cancellation is not null)
+        if (_stopping) throw new InvalidOperationException("The task manager is closing.");
+        var reader = (RemoteArchiveReader)session.Reader;
+        var task = new ExportTaskItem(reader.FilePath, destination, plan.Title, plan.Items.Length);
+        var request = new ExportRequest(reader.IndexVersion, destination, plan.Options with { GameId = session.GameId }, plan.Items);
+        _queue.Enqueue((task, reader.CreateExportRecipe(request)));
+        _tasks.Add(task);
+        Changed?.Invoke();
+        if (!_pumping)
         {
-            throw new InvalidOperationException("Another export is already running.");
+            _pumping = true;
+            _pump = PumpAsync();
         }
+    }
 
-        using var cancellation = new CancellationTokenSource();
-        _cancellation = cancellation;
+    public void Cancel(ExportTaskItem task)
+    {
+        if (task.IsActive)
+        {
+            task.Status = task.Status == "Queued" ? "Cancelled" : "Cancelling";
+            task.Cancellation.Cancel();
+            Changed?.Invoke();
+        }
+    }
+
+    public async Task StopAsync()
+    {
+        _stopping = true;
+        foreach (var task in _tasks.Where(task => task.IsActive)) Cancel(task);
+        await _pump;
+    }
+
+    private async Task PumpAsync()
+    {
         try
         {
-            var options = plan.Options with { GameId = session.GameId };
-            var result = await session.RunOperationAsync((reader, token) =>
-                ArchiveExport.RunAsync(reader, plan.Items, destination, options, token, progress), cancellation.Token);
-            if (result.FilesRenamed > 0)
+            while (_queue.TryDequeue(out var work))
             {
-                Log.Info($"Wrote {result.FilesWritten} files, renamed {result.FilesRenamed} to avoid conflicts.");
+                var (task, recipe) = work;
+                using (task.Cancellation)
+                {
+                    try
+                    {
+                        task.Cancellation.Token.ThrowIfCancellationRequested();
+                        task.Status = "Running";
+                        Changed?.Invoke();
+                        var progress = new Progress<ArchiveExportUpdate>(update =>
+                        {
+                            if (task.IsActive)
+                            {
+                                task.Completed = update.Completed;
+                                Changed?.Invoke();
+                            }
+                        });
+                        var process = new Progress<int>(pid =>
+                        {
+                            task.WorkerProcessId = pid;
+                            Changed?.Invoke();
+                        });
+                        var result = await RemoteArchiveReader.ExportAsync(recipe, task.Cancellation.Token, progress, process);
+                        task.Completed = task.Total;
+                        task.Failures = result.Failures.Select(failure => $"{failure.Filename}: {failure.Message}").ToArray();
+                        task.Status = result.Failed > 0 ? "Completed with errors" : "Completed";
+                    }
+                    catch (OperationCanceledException) when (task.Cancellation.IsCancellationRequested)
+                    {
+                        task.Status = "Cancelled";
+                    }
+                    catch (Exception exception)
+                    {
+                        task.Failures = [exception.Message];
+                        task.Status = "Failed";
+                        Log.Error($"Export failed: {exception.Message}");
+                    }
+                    finally
+                    {
+                        Changed?.Invoke();
+                    }
+                }
             }
-            foreach (var failure in result.Failures)
-            {
-                Log.Warning($"Export failed for {failure.Filename}: {failure.Message}");
-            }
-            return result.Failures.Select(failure => $"{failure.Filename}: {failure.Message}").ToArray();
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-            Log.Info($"Archive export cancelled: {destination}");
-            return [];
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            Log.Error($"Export could not finish: {exception.Message}");
-            return [exception.Message];
         }
         finally
         {
-            _cancellation = null;
+            _pumping = false;
         }
     }
 }

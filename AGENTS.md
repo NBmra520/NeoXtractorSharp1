@@ -471,21 +471,23 @@ following as important architectural constraints:
   Keep payloads when the reader cannot reload previously visited rows.
   Record classification and Biped Head matches
   before releasing scan payloads. Inspect deferred candidates for these
-  filters in the archive session on a background thread.
-- The desktop's `ArchiveSession` owns the reader and runs background
-  reload and export work serially. `ArchivePreviewController` cancels
+  filters in the archive worker, returning metadata in bounded batches.
+- The desktop's `ArchiveSession` owns a remote reader facade. A private
+  headless worker process owns the actual archive reader, cache, streams,
+  and scan operations. `ArchivePreviewController` cancels
   superseded selection loads independently of explicit viewer loads.
   Publish a preview's decoded payload on the UI thread after verifying
   that its request, archive and row are still current.
   Detach the archive and close its viewers before requesting disposal.
-  The session stops queued work and waits for an active operation before
-  closing the reader. Keep initial scans and mapping updates exclusive
-  with the other archive operations.
+  The session cancels queued work and waits for active preview/scan
+  operations before closing its worker. Keep initial scans and mapping
+  updates exclusive with other operations in that worker.
 - `ArchivePreviewCache` retains up to 256 reloadable previews per session
   with a 128 MiB buffer budget. Count aliased buffers once. A single
   oversized preview may remain until another preview replaces it.
-  Synthetic media, open viewers and non-repeatable data have separate
-  lifetimes. Flush previews before a mapping dialog changes the index.
+  Synthetic media and non-repeatable archive data remain in the worker;
+  the desktop can evict and request their preview bytes again.
+  Flush previews before a mapping dialog changes the index.
 - When enabled for a Wwise archive, mapping and bank expansion occur
   after the scan. Rebuild the row model when that step adds synthetic
   entries. Keep viewer and export naming consistent with restored paths.
@@ -494,7 +496,9 @@ following as important architectural constraints:
   The reader determines parallelism and source protection. Preserve
   serial reads for stateful formats and avoid publishing temporary
   payloads to the archive cache. The desktop `ArchiveExportController`
-  queues work through `ArchiveSession` off the dispatcher. CLI `list` reads index metadata.
+  queues immutable export recipes; each running job starts an independent
+  headless worker and verifies the replayed index version and selected
+  entry metadata before exporting. CLI `list` reads index metadata.
   Measure scan, export, and metadata listing separately.
 - Keep `GetExportData` and `GetExportFilename` paired with
   the same decoded flag. For a processed entry such as BXML, raw export

@@ -10,6 +10,11 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (args is ["--archive-worker", var pipeName])
+        {
+            Workers.ArchiveWorkerHost.Run(pipeName);
+            return;
+        }
         TrySetConsoleEncoding();
         var backend = ReadBackendPreference();
         BuildAvaloniaApp(backend).StartWithClassicDesktopLifetime(args);

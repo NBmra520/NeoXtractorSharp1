@@ -26,6 +26,15 @@ public sealed class EntryRow : INotifyPropertyChanged
     private bool _isLoaded;
     private bool _isError;
     private bool _isEncrypted;
+    private bool _isChecked;
+
+    public bool IsChecked
+    {
+        get => _isChecked;
+        set => SetField(ref _isChecked, value);
+    }
+
+    internal ArchiveDirectoryRow? ParentDirectory { get; set; }
 
     public int Row { get; init; }
     internal ArchiveEntryHandle Handle { get; init; }

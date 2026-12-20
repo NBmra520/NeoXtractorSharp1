@@ -61,6 +61,7 @@ internal sealed class ArchiveEntryTree
             if (!nameHasPath && source.AsSpan().IndexOfAny('/', '\\') < 0)
             {
                 file.SetTreeDisplay(file.DisplayName, 0);
+                file.ParentDirectory = _root;
                 _root.Files.Add(file);
                 continue;
             }
@@ -89,6 +90,7 @@ internal sealed class ArchiveEntryTree
                 {
                     var fullName = key.ToString();
                     child = new ArchiveDirectoryRow(part.ToString(), fullName, depth);
+                    child.Parent = directory;
                     _directories.Add(fullName, child);
                     _parentsFirst.Add(child);
                     directory.Directories.Add(child);
@@ -99,9 +101,18 @@ internal sealed class ArchiveEntryTree
 
             var name = nameHasPath && !path.IsEmpty ? path[start..].ToString() : file.DisplayName;
             file.SetTreeDisplay(name, depth);
+            file.ParentDirectory = directory;
             directory.Files.Add(file);
         }
 
+        for (var i = _parentsFirst.Count - 1; i >= 0; i--)
+        {
+            var folder = _parentsFirst[i];
+            folder.TotalFiles = folder.Files.Count + folder.Directories.Sum(child => child.TotalFiles);
+            folder.CheckedFiles = folder.Files.Count(file => file.IsChecked) + folder.Directories.Sum(child => child.CheckedFiles);
+        }
+        _root.TotalFiles = _root.Files.Count + _root.Directories.Sum(child => child.TotalFiles);
+        _root.CheckedFiles = _root.Files.Count(file => file.IsChecked) + _root.Directories.Sum(child => child.CheckedFiles);
         SortChildren(_root);
         foreach (var folder in _parentsFirst)
         {
@@ -182,6 +193,17 @@ internal sealed class ArchiveEntryTree
             }
         }
         return items;
+    }
+
+    public static IEnumerable<EntryRow> AllFiles(ArchiveDirectoryRow folder)
+    {
+        var pending = new Stack<ArchiveDirectoryRow>();
+        pending.Push(folder);
+        while (pending.TryPop(out var current))
+        {
+            foreach (var file in current.Files) yield return file;
+            foreach (var child in current.Directories) pending.Push(child);
+        }
     }
 
     public List<EntryRow> SelectedFiles(IEnumerable<object> selection)
