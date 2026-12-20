@@ -21,7 +21,7 @@ internal sealed class WorkerConnection : IDisposable
         _process = process;
     }
 
-    public static async Task<WorkerConnection> StartAsync(CancellationToken token)
+    public static async Task<WorkerConnection> StartAsync(CancellationToken token, string mode = "--archive-worker")
     {
         var name = $"neoxtractor-{Guid.NewGuid():N}";
         var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
@@ -35,7 +35,7 @@ internal sealed class WorkerConnection : IDisposable
             {
                 start.ArgumentList.Add(Assembly.GetEntryAssembly()!.Location);
             }
-            start.ArgumentList.Add("--archive-worker");
+            start.ArgumentList.Add(mode);
             start.ArgumentList.Add(name);
             process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the archive worker.");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);

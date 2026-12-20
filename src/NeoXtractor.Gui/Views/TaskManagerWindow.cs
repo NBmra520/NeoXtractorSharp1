@@ -34,10 +34,10 @@ internal sealed class TaskManagerWindow : Window
         panel.Children.Add(_cancel);
         Content = panel;
         _list.SelectionChanged += (_, _) => ShowDetails();
-        _cancel.Click += (_, _) =>
+        _cancel.Click += async (_, _) =>
         {
             if (_list.SelectedIndex >= 0 && _list.SelectedIndex < _controller.Tasks.Count)
-                _controller.Cancel(_controller.Tasks[_list.SelectedIndex]);
+                await _controller.CancelAsync(_controller.Tasks[_list.SelectedIndex]);
         };
         controller.Changed += Refresh;
         Closed += (_, _) => controller.Changed -= Refresh;
@@ -46,6 +46,7 @@ internal sealed class TaskManagerWindow : Window
 
     private void Refresh()
     {
+        Title = _controller.QueueWorkerProcessId is { } pid ? $"Task Manager · Queue PID {pid}" : "Task Manager";
         var selected = _list.SelectedIndex;
         _list.ItemsSource = _controller.Tasks.Select(task => task.Summary).ToArray();
         _list.SelectedIndex = selected >= 0 ? selected : _controller.Tasks.Count > 0 ? 0 : -1;
@@ -67,7 +68,7 @@ internal sealed class TaskManagerWindow : Window
         _progress.Value = task.Completed;
         _details.Text = $"{task.Archive}\n{task.Destination}\n{task.Status}" +
             (task.WorkerProcessId is { } pid ? $" · Worker PID {pid}" : "") +
-            (task.Failures.Count == 0 ? "" : "\n" + string.Join("\n", task.Failures));
+            (task.Failures.Count == 0 ? "" : "\n" + string.Join("\n", task.Failures.Take(50)) + (task.Failures.Count > 50 ? $"\n… {task.Failures.Count - 50} more failures" : ""));
         _cancel.IsEnabled = task.IsActive && task.Status != "Cancelling";
     }
 }

@@ -965,8 +965,17 @@ public partial class MainWindow : Window
             return;
         }
 
-        _export.Enqueue(session, plan, root);
-        ShowTaskManager();
+        try
+        {
+            await _export.EnqueueAsync(session, plan, root);
+            if (!_closingRequested) ShowTaskManager();
+        }
+        catch (Exception exception)
+        {
+            Log.Error($"Could not queue export: {exception.Message}");
+            if (!_closingRequested)
+                await WindowDialogs.ShowMessageAsync(this, "Export", exception.Message, okOnly: true);
+        }
     }
 
     private void ShowTaskManager()

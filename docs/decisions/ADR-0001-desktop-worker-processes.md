@@ -24,8 +24,11 @@ the original workflow. Ordinary random-access archives skip scan replay.
 Before writing files, the worker checks the index version and each selected
 row's metadata. The source must remain available and unchanged.
 
-The desktop task coordinator runs one export job at a time; heavy extraction,
-conversion, and writes run in that job's worker. Closing an archive does
+A separate headless `--export-queue-worker` process owns the task queue,
+cancellation sources and job state. It runs one export job at a time in an
+independent archive worker. The GUI submits immutable recipes and polls
+snapshots; extraction, conversion, writes and queue scheduling remain outside
+the desktop process. Closing an archive does
 not cancel independent tasks. Closing the desktop prompts before cancelling
 active work. The first implementation does not persist jobs across restarts
 or implement running-task pause/resume.

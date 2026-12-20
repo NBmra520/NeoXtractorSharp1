@@ -496,9 +496,9 @@ following as important architectural constraints:
   The reader determines parallelism and source protection. Preserve
   serial reads for stateful formats and avoid publishing temporary
   payloads to the archive cache. The desktop `ArchiveExportController`
-  queues immutable export recipes; each running job starts an independent
-  headless worker and verifies the replayed index version and selected
-  entry metadata before exporting. CLI `list` reads index metadata.
+  submits immutable export recipes to a separate headless queue process.
+  Each running job starts an independent archive worker and verifies the
+  replayed index version and selected entry metadata before exporting. CLI `list` reads index metadata.
   Measure scan, export, and metadata listing separately.
 - Keep `GetExportData` and `GetExportFilename` paired with
   the same decoded flag. For a processed entry such as BXML, raw export

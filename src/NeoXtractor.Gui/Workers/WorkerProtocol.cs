@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using NeoXtractor.Core;
 using NeoXtractor.Core.Archives;
 
@@ -14,6 +15,17 @@ internal sealed record IndexPage(int Start, int Count);
 internal sealed record ScanRequest(int[] Indices, bool ReturnMetadata = true);
 internal sealed record ReplayRequest(string Operation, JsonElement Arguments);
 internal sealed record ExportRecipe(JsonElement Open, ReplayRequest[] Replay, ExportRequest Request);
+internal sealed record QueueJobRequest(Guid Id, string Archive, string Title, ExportRecipe Recipe);
+internal sealed record ExportTaskItem(Guid Id, string Archive, string Destination, string Title, int Total,
+    int Completed = 0, string Status = "Queued", string[]? Errors = null, int? WorkerProcessId = null)
+{
+    [JsonIgnore]
+    public bool IsActive => Status is "Queued" or "Running" or "Cancelling";
+    [JsonIgnore]
+    public string Summary => $"{Path.GetFileName(Archive)} · {Title} · {Completed:N0}/{Total:N0} · {Status}";
+    [JsonIgnore]
+    public IReadOnlyList<string> Failures => Errors ?? [];
+}
 internal sealed record ScanRow(int Index, ArchiveEntryInfo Info, EntryDescription? Entry, bool BipedHead, string? Label = null);
 internal sealed record WwiseAction(string Action, string? Path = null, string[]? Paths = null, string? Output = null, bool Dedupe = true);
 internal sealed record MappingRequest(string[]? Tables, string? IndexPath);

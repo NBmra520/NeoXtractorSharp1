@@ -4,6 +4,7 @@ using NeoXtractor.Core.Infrastructure;
 using NeoXtractor.Gui.Models;
 using NeoXtractor.Gui.Settings;
 using NeoXtractor.Gui.Workers;
+using Avalonia.Threading;
 
 namespace NeoXtractor.Gui.Archives;
 
@@ -60,118 +61,150 @@ internal sealed record ArchiveExportPlan(string Title, ArchiveExportOptions Opti
         row.IndexedName.EndsWith(".nbs", StringComparison.OrdinalIgnoreCase);
 }
 
-internal sealed class ExportTaskItem(string archive, string destination, string title, int total)
-{
-    public string Archive { get; } = archive;
-    public string Destination { get; } = destination;
-    public string Title { get; } = title;
-    public int Total { get; } = total;
-    public int Completed { get; set; }
-    public int? WorkerProcessId { get; set; }
-    public string Status { get; set; } = "Queued";
-    public IReadOnlyList<string> Failures { get; set; } = [];
-    public bool IsActive => Status is "Queued" or "Running" or "Cancelling";
-    public string Summary => $"{Path.GetFileName(Archive)} · {Title} · {Completed:N0}/{Total:N0} · {Status}";
-    internal CancellationTokenSource Cancellation { get; } = new();
-}
-
 internal sealed class ArchiveExportController
 {
-    private readonly Queue<(ExportTaskItem Task, ExportRecipe Recipe)> _queue = new();
-    private readonly List<ExportTaskItem> _tasks = [];
-    private Task _pump = Task.CompletedTask;
-    private bool _pumping;
+    private ExportTaskItem[] _tasks = [];
+    private Task<WorkerConnection>? _worker;
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(350) };
+    private readonly SemaphoreSlim _requests = new(1, 1);
+    private bool _polling;
     private bool _stopping;
+    private int _submitting;
+
+    public ArchiveExportController()
+    {
+        _timer.Tick += async (_, _) => await PollAsync();
+    }
 
     public IReadOnlyList<ExportTaskItem> Tasks => _tasks;
+    public int? QueueWorkerProcessId => _worker is { IsCompletedSuccessfully: true } worker ? worker.Result.ProcessId : null;
     public event Action? Changed;
-    public bool HasActiveTasks => _tasks.Any(task => task.IsActive);
+    public bool HasActiveTasks => _submitting > 0 || _tasks.Any(task => task.IsActive);
 
-    public void Enqueue(ArchiveSession session, ArchiveExportPlan plan, string destination)
+    public async Task EnqueueAsync(ArchiveSession session, ArchiveExportPlan plan, string destination)
     {
         if (_stopping) throw new InvalidOperationException("The task manager is closing.");
         var reader = (RemoteArchiveReader)session.Reader;
-        var task = new ExportTaskItem(reader.FilePath, destination, plan.Title, plan.Items.Length);
-        var request = new ExportRequest(reader.IndexVersion, destination, plan.Options with { GameId = session.GameId }, plan.Items);
-        _queue.Enqueue((task, reader.CreateExportRecipe(request)));
-        _tasks.Add(task);
+        var request = new ExportRequest(reader.IndexVersion, destination,
+            plan.Options with { GameId = session.GameId }, plan.Items);
+        var job = new QueueJobRequest(Guid.NewGuid(), reader.FilePath, plan.Title, reader.CreateExportRecipe(request));
+        _submitting++;
         Changed?.Invoke();
-        if (!_pumping)
+        await _requests.WaitAsync();
+        try
         {
-            _pumping = true;
-            _pump = PumpAsync();
+            if (_stopping) throw new InvalidOperationException("The task manager is closing.");
+            var worker = await GetWorkerAsync();
+            var tasks = await Task.Run(() => worker.Call<ExportTaskItem[]>("enqueue", job));
+            Apply(tasks);
+            _timer.Start();
+        }
+        finally
+        {
+            _requests.Release();
+            _submitting--;
+            Changed?.Invoke();
         }
     }
 
-    public void Cancel(ExportTaskItem task)
+    public async Task CancelAsync(ExportTaskItem task)
     {
-        if (task.IsActive)
+        if (_worker is null || !task.IsActive || _stopping) return;
+        await _requests.WaitAsync();
+        try
         {
-            task.Status = task.Status == "Queued" ? "Cancelled" : "Cancelling";
-            task.Cancellation.Cancel();
-            Changed?.Invoke();
+            if (_worker is not { } pending || _stopping) return;
+            var worker = await pending;
+            Apply(await Task.Run(() => worker.Call<ExportTaskItem[]>("cancel-task", task.Id)));
         }
+        catch (Exception exception)
+        {
+            Log.Error($"Could not cancel export task: {exception.Message}");
+        }
+        finally { _requests.Release(); }
     }
 
     public async Task StopAsync()
     {
         _stopping = true;
-        foreach (var task in _tasks.Where(task => task.IsActive)) Cancel(task);
-        await _pump;
-    }
-
-    private async Task PumpAsync()
-    {
+        _timer.Stop();
+        await _requests.WaitAsync();
         try
         {
-            while (_queue.TryDequeue(out var work))
+            if (_worker is not { } pending) return;
+            _worker = null;
+            var worker = await pending;
+            await Task.Run(() =>
             {
-                var (task, recipe) = work;
-                using (task.Cancellation)
+                using (worker) worker.Call<bool>("stop");
+            });
+        }
+        catch (Exception exception)
+        {
+            Log.Error($"Could not stop the export queue: {exception.Message}");
+        }
+        finally { _requests.Release(); }
+    }
+
+    private async Task<WorkerConnection> GetWorkerAsync()
+    {
+        var pending = _worker ??= WorkerConnection.StartAsync(default, "--export-queue-worker");
+        try
+        {
+            return await pending;
+        }
+        catch
+        {
+            if (ReferenceEquals(_worker, pending)) _worker = null;
+            throw;
+        }
+    }
+
+    private async Task PollAsync()
+    {
+        if (_polling || _stopping || _worker is not { } pending) return;
+        _polling = true;
+        await _requests.WaitAsync();
+        try
+        {
+            if (_stopping || !ReferenceEquals(_worker, pending)) return;
+            var worker = await pending;
+            var tasks = await Task.Run(() => worker.Call<ExportTaskItem[]>("tasks"));
+            if (!_stopping)
+            {
+                Apply(tasks);
+                if (!HasActiveTasks) _timer.Stop();
+            }
+        }
+        catch (Exception exception)
+        {
+            if (!_stopping)
+            {
+                _timer.Stop();
+                _tasks = _tasks.Select(task => task.IsActive
+                    ? task with { Status = "Failed", Errors = [exception.Message] } : task).ToArray();
+                Changed?.Invoke();
+                if (ReferenceEquals(_worker, pending))
                 {
-                    try
-                    {
-                        task.Cancellation.Token.ThrowIfCancellationRequested();
-                        task.Status = "Running";
-                        Changed?.Invoke();
-                        var progress = new Progress<ArchiveExportUpdate>(update =>
-                        {
-                            if (task.IsActive)
-                            {
-                                task.Completed = update.Completed;
-                                Changed?.Invoke();
-                            }
-                        });
-                        var process = new Progress<int>(pid =>
-                        {
-                            task.WorkerProcessId = pid;
-                            Changed?.Invoke();
-                        });
-                        var result = await RemoteArchiveReader.ExportAsync(recipe, task.Cancellation.Token, progress, process);
-                        task.Completed = task.Total;
-                        task.Failures = result.Failures.Select(failure => $"{failure.Filename}: {failure.Message}").ToArray();
-                        task.Status = result.Failed > 0 ? "Completed with errors" : "Completed";
-                    }
-                    catch (OperationCanceledException) when (task.Cancellation.IsCancellationRequested)
-                    {
-                        task.Status = "Cancelled";
-                    }
-                    catch (Exception exception)
-                    {
-                        task.Failures = [exception.Message];
-                        task.Status = "Failed";
-                        Log.Error($"Export failed: {exception.Message}");
-                    }
-                    finally
-                    {
-                        Changed?.Invoke();
-                    }
+                    _worker = null;
+                    if (pending.IsCompletedSuccessfully) await Task.Run(pending.Result.Dispose);
                 }
             }
         }
         finally
         {
-            _pumping = false;
+            _requests.Release();
+            _polling = false;
         }
+    }
+
+    private void Apply(ExportTaskItem[] tasks)
+    {
+        if (_tasks.Length == tasks.Length && _tasks.Zip(tasks).All(pair =>
+            pair.First.Id == pair.Second.Id && pair.First.Status == pair.Second.Status &&
+            pair.First.Completed == pair.Second.Completed && pair.First.WorkerProcessId == pair.Second.WorkerProcessId &&
+            pair.First.Failures.SequenceEqual(pair.Second.Failures))) return;
+        _tasks = tasks;
+        Changed?.Invoke();
     }
 }

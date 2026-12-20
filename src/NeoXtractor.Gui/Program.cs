@@ -15,6 +15,11 @@ internal static class Program
             Workers.ArchiveWorkerHost.Run(pipeName);
             return;
         }
+        if (args is ["--export-queue-worker", var queuePipe])
+        {
+            Workers.ExportQueueHost.Run(queuePipe);
+            return;
+        }
         TrySetConsoleEncoding();
         var backend = ReadBackendPreference();
         BuildAvaloniaApp(backend).StartWithClassicDesktopLifetime(args);
