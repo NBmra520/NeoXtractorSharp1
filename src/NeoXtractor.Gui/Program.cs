@@ -10,6 +10,17 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (args is ["--archive-worker" or "--export-queue-worker"])
+        {
+            using var input = Console.OpenStandardInput();
+            using var output = Console.OpenStandardOutput();
+            Console.SetOut(Console.Error);
+            if (args[0] == "--archive-worker")
+                Workers.ArchiveWorkerHost.Run(input, output);
+            else
+                Workers.ExportQueueHost.Run(input, output);
+            return;
+        }
         TrySetConsoleEncoding();
         var backend = ReadBackendPreference();
         BuildAvaloniaApp(backend).StartWithClassicDesktopLifetime(args);

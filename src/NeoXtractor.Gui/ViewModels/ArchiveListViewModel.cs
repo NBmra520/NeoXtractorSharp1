@@ -16,6 +16,7 @@ internal sealed class ArchiveListViewModel : INotifyPropertyChanged
     private const string AllCategories = "All";
     private readonly List<EntryRow> _rows = [];
     private readonly List<EntryRow> _matches = [];
+    private readonly HashSet<EntryRow> _checked = [];
     private readonly ArchiveEntryTree _tree = new();
     private readonly ArchiveEntryFilter _filter = new();
 
@@ -88,6 +89,27 @@ internal sealed class ArchiveListViewModel : INotifyPropertyChanged
     }
 
     public IReadOnlyList<EntryRow> Rows => _rows;
+    public int CheckedCount => _checked.Count;
+    public IEnumerable<EntryRow> CheckedRows => _checked.OrderBy(row => row.Row);
+
+    public void SetChecked(IEnumerable<EntryRow> rows, bool value)
+    {
+        foreach (var row in rows)
+        {
+            if (!Contains(row) || row.IsChecked == value) continue;
+            row.IsChecked = value;
+            if (value) _checked.Add(row);
+            else _checked.Remove(row);
+            for (var folder = row.ParentDirectory; folder is not null; folder = folder.Parent)
+                folder.CheckedFiles += value ? 1 : -1;
+        }
+    }
+
+    public void SetFolderChecked(ArchiveDirectoryRow folder, bool value) =>
+        SetChecked(ArchiveEntryTree.AllFiles(folder), value);
+
+    public void ClearChecked() => SetChecked(_checked.ToArray(), false);
+
 
     public IReadOnlyList<EntryRow> Matches => _matches;
 
@@ -101,6 +123,7 @@ internal sealed class ArchiveListViewModel : INotifyPropertyChanged
 
     public void SetEntries(IArchiveReader? archive, GameConfig? config)
     {
+        _checked.Clear();
         _rows.Clear();
         _matches.Clear();
         _tree.ClearIndex();
@@ -184,6 +207,7 @@ internal sealed class ArchiveListViewModel : INotifyPropertyChanged
 
     public void Reset()
     {
+        _checked.Clear();
         _tree.Reset();
         _matches.Clear();
         _rows.Clear();

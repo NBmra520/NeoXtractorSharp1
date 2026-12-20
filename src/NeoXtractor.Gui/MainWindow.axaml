@@ -89,7 +89,7 @@
 
     <Border DockPanel.Dock="Bottom" Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="12,5" MinHeight="42">
-      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
         <Panel VerticalAlignment="Center">
           <TextBlock x:Name="EntryCountText" Text="0 entries"
                      Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
@@ -97,11 +97,8 @@
             <TextBlock x:Name="LoadProgressText" FontSize="12" TextTrimming="CharacterEllipsis" />
             <ProgressBar x:Name="LoadingProgressBar" Height="3" />
           </StackPanel>
-          <StackPanel x:Name="ExportProgressPanel" IsVisible="False" Spacing="4">
-            <TextBlock x:Name="ExportProgressText" FontSize="12" TextTrimming="CharacterEllipsis" />
-            <ProgressBar x:Name="ExportProgressBar" Height="3" />
-          </StackPanel>
         </Panel>
+        <Button Grid.Column="2" x:Name="TasksButton" Content="Tasks" />
         <Button Grid.Column="1" x:Name="CancelButton" Content="Cancel" IsVisible="False"
                 ToolTip.Tip="Cancel the current archive operation." />
       </Grid>
@@ -142,23 +139,25 @@
                  ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.AllowAutoHide="False">
           <ListBox.DataTemplates>
             <DataTemplate DataType="models:ArchiveDirectoryRow" x:DataType="models:ArchiveDirectoryRow">
-              <Grid ColumnDefinitions="22,20,*" Margin="{Binding Indent}" MinHeight="22">
+              <Grid ColumnDefinitions="22,28,20,*" Margin="{Binding Indent}" MinHeight="22">
                 <Button Padding="3" Background="Transparent" BorderThickness="0"
                         AutomationProperties.Name="{Binding Name}" Click="OnFolderToggleClick">
                   <Path Data="{Binding ExpanderIcon}" Fill="{DynamicResource TextBrush}" Width="11" Height="11" Stretch="Uniform" />
                 </Button>
-                <Path Grid.Column="1" Data="M1,4 L6,4 L8,6 L15,6 L15,14 L1,14 Z"
+                <CheckBox Grid.Column="1" IsChecked="{Binding IsChecked, Mode=OneWay}" Click="OnFolderCheckClick" VerticalAlignment="Center" />
+                <Path Grid.Column="2" Data="M1,4 L6,4 L8,6 L15,6 L15,14 L1,14 Z"
                       Fill="{DynamicResource TextBrush}" Width="14" Height="14"
                       Stretch="Uniform" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="2" Text="{Binding Name}" ToolTip.Tip="{Binding Path}" Foreground="{DynamicResource TextBrush}"
+                <TextBlock Grid.Column="3" Text="{Binding Name}" ToolTip.Tip="{Binding Path}" Foreground="{DynamicResource TextBrush}"
                            FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="4,0,0,0" />
               </Grid>
             </DataTemplate>
             <DataTemplate DataType="models:EntryRow" x:DataType="models:EntryRow">
-              <Grid ColumnDefinitions="22,20,*" Margin="{Binding TreeIndent}" MinHeight="22">
-                <Path Grid.Column="1" Data="{Binding Icon}" Fill="{Binding IconBrush}" Width="14" Height="14"
+              <Grid ColumnDefinitions="22,28,20,*" Margin="{Binding TreeIndent}" MinHeight="22">
+                <CheckBox Grid.Column="1" IsChecked="{Binding IsChecked, Mode=OneWay}" Click="OnFileCheckClick" VerticalAlignment="Center" />
+                <Path Grid.Column="2" Data="{Binding Icon}" Fill="{Binding IconBrush}" Width="14" Height="14"
                       Stretch="Uniform" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="2" Text="{Binding TreeName}" Foreground="{Binding Foreground}"
+                <TextBlock Grid.Column="3" Text="{Binding TreeName}" Foreground="{Binding Foreground}"
                            FontSize="12" VerticalAlignment="Center" Margin="4,0,0,0"
                            ToolTip.Tip="{Binding DisplayName}" />
               </Grid>
@@ -166,13 +165,18 @@
           </ListBox.DataTemplates>
         </ListBox>
 
-        <Grid Grid.Row="3" x:Name="ExtractButtonsPanel" ColumnDefinitions="*,*" ColumnSpacing="8"
-              IsVisible="False">
-          <Button x:Name="ExtractAllButton" Content="Extract All"
-                  ToolTip.Tip="Extract all files in the NPK file." HorizontalAlignment="Stretch" />
-          <Button Grid.Column="1" x:Name="ExtractFilteredButton" Content="Extract Filtered"
-                  ToolTip.Tip="Extract all files in the list." HorizontalAlignment="Stretch" />
-        </Grid>
+        <StackPanel Grid.Row="3" x:Name="ExtractButtonsPanel" Spacing="6" IsVisible="False">
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+            <Button x:Name="CheckFilteredButton" Content="Check Filtered" HorizontalAlignment="Stretch" />
+            <Button Grid.Column="1" x:Name="ClearCheckedButton" Content="Clear Checked" HorizontalAlignment="Stretch" />
+          </Grid>
+          <Button x:Name="ExtractCheckedButton" Content="Extract Checked (0)" IsEnabled="False"
+                  HorizontalAlignment="Stretch" />
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+            <Button x:Name="ExtractAllButton" Content="Extract All" HorizontalAlignment="Stretch" />
+            <Button Grid.Column="1" x:Name="ExtractFilteredButton" Content="Extract Filtered" HorizontalAlignment="Stretch" />
+          </Grid>
+        </StackPanel>
       </Grid>
 
       <GridSplitter Grid.Column="1" Classes="archive-divider"
