@@ -22,10 +22,20 @@ public static class IdxReader
         return count;
     }
 
-    /// <summary>Pick the IDX record size (36 or 28 bytes) from the file size.</summary>
+    /// <summary>Pick the IDX record size (36 or 28 bytes) from the file size and trailer.</summary>
     public static int DetectIdxRecSize(Stream file, int fileCount)
     {
         var total = file.Length;
+        var compactBody = WpkConstants.IdxHeadSize + (long)fileCount * WpkConstants.IdxRecSizeCompact;
+
+        // Compact indexes may append the header marker followed by one u32 per entry.
+        // Check the marker before the legacy sizes: a one-entry index has the same length as a 36-byte record.
+        if (fileCount > 0 && total == compactBody + sizeof(uint) * (fileCount + 1L) &&
+            HasCompactTrailerMarker(file, compactBody))
+        {
+            return WpkConstants.IdxRecSizeCompact;
+        }
+
         foreach (var recSize in new[] { WpkConstants.IdxRecSize, WpkConstants.IdxRecSizeCompact })
         {
             var body = WpkConstants.IdxHeadSize + (long)fileCount * recSize;
@@ -35,6 +45,22 @@ public static class IdxReader
             }
         }
         return WpkConstants.IdxRecSize;
+    }
+
+    private static bool HasCompactTrailerMarker(Stream file, long trailerOffset)
+    {
+        var position = file.Position;
+        try
+        {
+            file.Seek(sizeof(uint), SeekOrigin.Begin);
+            var marker = BinaryReaderEx.ReadUInt32(file);
+            file.Seek(trailerOffset, SeekOrigin.Begin);
+            return marker != 0 && BinaryReaderEx.ReadUInt32(file) == marker;
+        }
+        finally
+        {
+            file.Position = position;
+        }
     }
 
     /// <summary>
