@@ -96,6 +96,7 @@ public sealed class CocosViewer : ViewerBase
     private string? _clipName;
     private bool _useFullTimeline;
     private string _entryName = string.Empty;
+    private string _description = string.Empty;
     private double _cursor;
     private bool _playing;
     private bool _syncingTree;
@@ -125,23 +126,16 @@ public sealed class CocosViewer : ViewerBase
         _anchorY = Number(0, 1, 0.05);
         _alpha = Number(0, 255, 1);
 
-        var toolbar = new Grid
+        var showTree = new CheckBox { Content = "Tree" };
+        var showInspector = new CheckBox { Content = "Inspector" };
+        var toolbar = new StackPanel { Margin = new Thickness(8, 4, 8, 6), Spacing = 3 };
+        var actions = new WrapPanel();
+        foreach (var button in new Control[] { _animations, _playButton, _restartButton, _fitButton, showTree, showInspector })
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,*"),
-            Margin = new Thickness(6, 4, 6, 6),
-        };
-        toolbar.Children.Add(_animations);
-        int column = 0;
-        foreach (Control button in new Control[] { _playButton, _restartButton, _fitButton })
-        {
-            column++;
-            button.Margin = new Thickness(8, 0, 0, 0);
-            Grid.SetColumn(button, column);
-            toolbar.Children.Add(button);
+            button.Margin = new Thickness(0, 2, 8, 2);
+            actions.Children.Add(button);
         }
-
-        _message.Margin = new Thickness(12, 0, 0, 0);
-        Grid.SetColumn(_message, 4);
+        toolbar.Children.Add(actions);
         toolbar.Children.Add(_message);
 
         var treeBorder = new Border
@@ -185,6 +179,39 @@ public sealed class CocosViewer : ViewerBase
         Grid.SetColumn(inspectorBorder, 4);
         visual.Children.Add(inspectorBorder);
 
+        var previousMode = -1;
+        visual.SizeChanged += (_, e) =>
+        {
+            var mode = e.NewSize.Width >= 940 ? 2 : e.NewSize.Width >= 640 ? 1 : 0;
+            if (previousMode == mode || e.NewSize.Width <= 0) return;
+            previousMode = mode;
+            showTree.IsChecked = mode >= 1;
+            showInspector.IsChecked = mode >= 2;
+            UpdatePanels();
+        };
+        showTree.IsCheckedChanged += (_, _) =>
+        {
+            if (showTree.IsChecked == true && visual.Bounds.Width < 800) showInspector.IsChecked = false;
+            UpdatePanels();
+        };
+        showInspector.IsCheckedChanged += (_, _) =>
+        {
+            if (showInspector.IsChecked == true && visual.Bounds.Width < 800) showTree.IsChecked = false;
+            UpdatePanels();
+        };
+
+        void UpdatePanels()
+        {
+            var tree = showTree.IsChecked == true;
+            var inspector = showInspector.IsChecked == true;
+            treeBorder.IsVisible = splitter.IsVisible = tree;
+            inspectorBorder.IsVisible = inspector;
+            visual.ColumnDefinitions[0].Width = new GridLength(tree ? (previousMode == 2 ? 280 : 210) : 0);
+            visual.ColumnDefinitions[1].Width = new GridLength(tree ? 6 : 0);
+            visual.ColumnDefinitions[3].Width = new GridLength(inspector ? 6 : 0);
+            visual.ColumnDefinitions[4].Width = new GridLength(inspector ? 260 : 0);
+        }
+
         var jsonBorder = new Border
         {
             Child = _json,
@@ -197,7 +224,7 @@ public sealed class CocosViewer : ViewerBase
         tabs.Items.Add(new TabItem { Header = "Visual", Content = visual });
         tabs.Items.Add(new TabItem { Header = JsonTabHeader, Content = jsonBorder });
 
-        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Background = ThemeBrushes.Surface };
         layout.Children.Add(toolbar);
         Grid.SetRow(tabs, 1);
         layout.Children.Add(tabs);
@@ -216,6 +243,7 @@ public sealed class CocosViewer : ViewerBase
         _animations.SelectionChanged += (_, _) => OnAnimationChanged();
         _tree.SelectionChanged += (_, _) => OnTreeSelectionChanged();
         _scene.NodeSelected += path => SelectPath(path, syncTree: true);
+        _scene.MissingChanged += UpdateResourceStatus;
     }
 
     public override string ViewerName => "Cocos UI Viewer";
@@ -269,6 +297,8 @@ public sealed class CocosViewer : ViewerBase
         _updatingAnimations = false;
         _json.Text = string.Empty;
         _message.Text = string.Empty;
+        _description = string.Empty;
+        ToolTip.SetTip(_message, null);
         _nodes.Clear();
         LoadInspector(null);
     }
@@ -277,7 +307,7 @@ public sealed class CocosViewer : ViewerBase
     {
         byte[] data = entry.Data;
         string extension = entry.Extension.ToLowerInvariant();
-        bool isCsb = extension == "csb";
+        bool isCsb = extension == "csb" || entry.Filename.EndsWith(".csb", StringComparison.OrdinalIgnoreCase);
 
         if (isCsb)
         {
@@ -426,27 +456,32 @@ public sealed class CocosViewer : ViewerBase
         _animation = document["animation"] as JsonObject;
         _fullAnimation = BuildFullTimeline(_animation);
         _resolver = new CocosResourceResolver(Archive, DecodePng, _entryName);
-        var (width, height) = CocosRuntime.CanvasSize(root);
+        var projects = _resolver.ExpandProjects(root);
+        var (x, y, width, height) = CocosRuntime.CanvasBounds(root);
 
         BuildTree(root);
         SetupAnimations();
 
-        _scene.SetDocument(root, width, height, _resolver, null, null);
+        _scene.SetDocument(root, width, height, _resolver, null, null, new Point(x, y));
         _restartButton.IsEnabled = _playButton.IsEnabled;
         _fitButton.IsEnabled = true;
 
-        int nodeCount = 0;
-        foreach (var _ in CocosRuntime.EnumerateWithPaths(root))
-        {
-            nodeCount++;
-        }
-
-        ShowMessage(
-            $"{_entryName} · {nodeCount} nodes · {(int)width}x{(int)height}" +
-            (Archive is null ? " · no archive (textures unavailable)" : string.Empty));
+        _description = $"{_nodes.Count} nodes · {Math.Ceiling(width)}x{Math.Ceiling(height)}" +
+            (projects > 0 ? $" · {projects} subprojects" : string.Empty) +
+            (Archive is null ? " · no archive (textures unavailable)" : string.Empty);
+        UpdateResourceStatus(_resolver);
 
         _scene.Fit();
         RefreshScene();
+    }
+
+    private void UpdateResourceStatus(CocosResourceResolver resolver)
+    {
+        var missing = resolver.Missing;
+        ShowMessage((missing.Count == 0 ? "" : $"{missing.Count} unavailable · ") + _description);
+        ToolTip.SetTip(_message, missing.Count == 0 ? _entryName :
+            _entryName + "\nUnavailable resources\n" + string.Join("\n", missing.Take(16)) +
+            (missing.Count > 16 ? $"\n… and {missing.Count - 16} more" : string.Empty));
     }
 
     private void BuildTree(JsonObject root)
@@ -465,8 +500,21 @@ public sealed class CocosViewer : ViewerBase
         _tree.Items.Add(rootItem);
         var rootPath = CocosRuntime.RootPath(root);
         _treeItems[rootPath] = rootItem;
-        _nodes[rootPath] = root;
+        IndexNodes(root, rootPath);
         AddChildren(rootItem, root, rootPath, 0);
+    }
+
+    private void IndexNodes(JsonObject node, string path)
+    {
+        _nodes[path] = node;
+        if (node["children"] is not JsonArray children) return;
+        for (var i = 0; i < children.Count; i++)
+        {
+            if (children[i] is not JsonObject child) continue;
+            var childPath = CocosRuntime.ChildPath(path, child, i);
+            _treeParents[childPath] = path;
+            IndexNodes(child, childPath);
+        }
     }
 
     private void AddChildren(TreeViewItem parentItem, JsonObject node, string path, int depth)
@@ -488,13 +536,25 @@ public sealed class CocosViewer : ViewerBase
             {
                 Header = BuildHeader(child),
                 Tag = childPath,
-                IsExpanded = depth < 3,
+                IsExpanded = depth < (_nodes.Count > 1000 ? 1 : 3),
             };
             parentItem.Items.Add(item);
             _treeItems[childPath] = item;
-            _treeParents[childPath] = path;
-            _nodes[childPath] = child;
-            AddChildren(item, child, childPath, depth + 1);
+            if (child["children"] is not JsonArray { Count: > 0 }) continue;
+            if (item.IsExpanded) AddChildren(item, child, childPath, depth + 1);
+            else
+            {
+                item.Items.Add(string.Empty);
+                item.PropertyChanged += OnExpand;
+            }
+
+            void OnExpand(object? sender, AvaloniaPropertyChangedEventArgs args)
+            {
+                if (args.Property != TreeViewItem.IsExpandedProperty || !item.IsExpanded) return;
+                item.PropertyChanged -= OnExpand;
+                item.Items.Clear();
+                AddChildren(item, child, childPath, depth + 1);
+            }
         }
     }
 
@@ -739,7 +799,7 @@ public sealed class CocosViewer : ViewerBase
     {
         _scene.SelectedPath = path;
         LoadInspector(path);
-        if (!syncTree || string.IsNullOrEmpty(path) || !_treeItems.TryGetValue(path, out TreeViewItem? item))
+        if (!syncTree || string.IsNullOrEmpty(path))
         {
             return;
         }
@@ -747,16 +807,21 @@ public sealed class CocosViewer : ViewerBase
         _syncingTree = true;
         try
         {
-            string? current = path;
-            while (_treeParents.TryGetValue(current, out string? parent) &&
-                _treeItems.TryGetValue(parent, out TreeViewItem? parentItem))
+            var parents = new Stack<string>();
+            var current = path;
+            while (_treeParents.TryGetValue(current, out var parent))
             {
-                parentItem.IsExpanded = true;
+                parents.Push(parent);
                 current = parent;
             }
 
-            item.IsSelected = true;
+            foreach (var ancestor in parents)
+                if (_treeItems.TryGetValue(ancestor, out var parentItem)) parentItem.IsExpanded = true;
+            if (!_treeItems.TryGetValue(path, out var item)) return;
+            // Newly expanded containers must be attached before TreeView can keep the selection.
+            if (!item.IsLoaded && _tree.IsVisible) _tree.UpdateLayout();
             _tree.SelectedItem = item;
+            item.IsSelected = true;
             item.BringIntoView();
         }
         finally

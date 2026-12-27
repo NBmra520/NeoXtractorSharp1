@@ -10,6 +10,8 @@ public static class ViewerRegistry
         () => new TextureViewer(),
         () => new MeshViewer(),
         () => new GimViewer(),
+        () => new SceneViewer(),
+        () => new AnimationViewer(),
         () => new AudioBankViewer(),
         () => new AudioViewer(),
         () => new VideoViewer(),
@@ -23,6 +25,17 @@ public static class ViewerRegistry
         string? sourceExtension = null)
     {
         var normalized = extension.TrimStart('.').ToLowerInvariant();
+        if (normalized == "scn" || string.Equals(sourceExtension?.TrimStart('.'), "scn", StringComparison.OrdinalIgnoreCase))
+        {
+            for (var index = 0; index < viewers.Count; index++)
+                if (viewers[index] is SceneViewer { Available: true }) return index;
+        }
+        if (normalized is "animation" or "cpdanimation" ||
+            sourceExtension?.TrimStart('.').ToLowerInvariant() is "animation" or "cpdanimation")
+        {
+            for (var index = 0; index < viewers.Count; index++)
+                if (viewers[index] is AnimationViewer) return index;
+        }
         if (normalized == "gim" || string.Equals(sourceExtension?.TrimStart('.'), "gim", StringComparison.OrdinalIgnoreCase))
         {
             for (var index = 0; index < viewers.Count; index++)
@@ -30,7 +43,7 @@ public static class ViewerRegistry
         }
         for (var i = 0; i < viewers.Count; i++)
         {
-            if (viewers[i] is GimViewer) continue;
+            if (viewers[i] is GimViewer or SceneViewer) continue;
             if (viewers[i].Accepts(normalized))
             {
                 return i;

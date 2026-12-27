@@ -16,6 +16,9 @@
   <ItemGroup>
     <PackageReference Include="AssetRipper.TextureDecoder" Version="2.6.3" />
     <PackageReference Include="Fmod5Sharp" Version="3.1.0" />
+    <PackageReference Include="NVorbis" Version="0.10.5" GeneratePathProperty="true" />
+    <None Include="$(PkgNVorbis)/LICENSE" Link="licenses/LICENSE.NVorbis.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Keep the patched version above the transitive dependency from IndexRange (GHSA-73j8-2gch-69rq). -->
     <PackageReference Include="Microsoft.Bcl.Memory" Version="9.0.14" />
     <PackageReference Include="K4os.Compression.LZ4" Version="1.3.8" />

@@ -110,7 +110,7 @@ public static partial class Detection
                 return "fev";
             }
         }
-        if (SliceEqualsAscii(data, 0x34, 0x3B, "2.1.0.0")
+        if (StartsWithAt(data, 0x34, "2.1.0.0")
             || StartsWith(data, 0x38, 0x00, 0x00, 0x00, 0x34, 0x00, 0x64, 0x00))
         {
             return "csb";
@@ -283,7 +283,12 @@ public static partial class Detection
         }
         if (data.Length < 100000000)
         {
-            // NeoXML file detection
+            // Scene entities may contain their own Physics and Material elements.
+            var prefix = data.AsSpan(0, Math.Min(512, data.Length));
+            if (Contains(prefix, "<NeoX>"u8) && (Contains(prefix, "<Scene>"u8) || Contains(prefix, "<SceneHeader "u8)))
+            {
+                return "scn";
+            }
             if (Contains(data, "<Material"u8))
             {
                 return "mtl";
@@ -344,7 +349,11 @@ public static partial class Detection
             {
                 return "prefab";
             }
-            if (Contains(data, "<Scene"u8))
+            if (Contains(data, "<SceneRoad>"u8) || Contains(data, "<SceneMusic>"u8))
+            {
+                return "xml";
+            }
+            if (Contains(data, "<Scene>"u8) || Contains(data, "<Scene "u8) || Contains(data, "<SceneHeader"u8))
             {
                 return "scn";
             }

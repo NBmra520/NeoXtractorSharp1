@@ -15,9 +15,15 @@ public sealed class WpkPathResolver
         new DependencyMountSession<uint, FileStream>(cacheMisses: true);
     private readonly Dictionary<string, string> _slotDirCache = [];
     private readonly HashSet<uint> _failedOpens = [];
+    private readonly HashSet<string> _openedPayloadPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
 
     public WpkPathResolver(IdxWpkFile reader) => _reader = reader;
+
+    public IReadOnlyList<string> OpenedPayloadPaths
+    {
+        get { lock (_gate) return _openedPayloadPaths.ToArray(); }
+    }
 
     /// <summary>NeoX names payload packs in hex: package 0x10 is &lt;stem&gt;10.wpk.</summary>
     public static string PkgName(uint pkgId) => pkgId.ToString("x", CultureInfo.InvariantCulture);
@@ -182,6 +188,7 @@ public sealed class WpkPathResolver
             // Retry the open on later rows, but wait out sharing violations only once.
             var handle = SharedFile.OpenRead(wpkPath, retrySharingViolations: !_failedOpens.Contains(pkgId));
             _failedOpens.Remove(pkgId);
+            _openedPayloadPaths.Add(wpkPath);
             return handle;
         }
         catch (IOException)
@@ -197,6 +204,7 @@ public sealed class WpkPathResolver
         {
             _failedOpens.Clear();
             _payloads.Clear();
+            _openedPayloadPaths.Clear();
         }
     }
 }

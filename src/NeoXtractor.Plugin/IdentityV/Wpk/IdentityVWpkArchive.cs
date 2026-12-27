@@ -1,6 +1,11 @@
 using System.IO.Hashing;
 using System.Text;
+using NeoXtractor.Core.Animation;
 using NeoXtractor.Core.Archives;
+using NeoXtractor.Core.Audio;
+using NeoXtractor.Core.Audio.Wwise.Mapping;
+using NeoXtractor.Plugin.IdentityV.Id5Mapping;
+using NeoXtractor.Plugin.IdentityV.Skins;
 using NeoXtractor.Core.Infrastructure;
 using NeoXtractor.Core.Mapping;
 using NeoXtractor.Core.VFSHashTable;
@@ -9,7 +14,7 @@ using NeoXtractor.Core.Wpk;
 namespace NeoXtractor.Plugin.IdentityV.Wpk;
 
 /// <summary>Shows the full selected IDX or only the rows of a selected WPK.</summary>
-public sealed class IdentityVWpkArchive : IPathMappedArchive, IArchiveEntryScanner, IArchiveDependencySource
+public sealed class IdentityVWpkArchive : IPathMappedArchive, IArchiveEntryScanner, IArchiveDependencySource, IArchiveAudioEventSource
 {
     private const string Game = "identity_v";
     private readonly Lock _gate = new();
@@ -26,6 +31,8 @@ public sealed class IdentityVWpkArchive : IPathMappedArchive, IArchiveEntryScann
     private Dictionary<int, int> _visible;
     private IReadOnlyList<string>? _selectedNameTables;
     private bool _disposed;
+    private WwiseArchiveEventResolver? _eventAudio;
+    private IdxWpkFile? _audioCatalog;
 
     private sealed record Row(int? Source, ArchiveEntryInfo Info);
     public string FilePath { get; }
@@ -257,6 +264,70 @@ public sealed class IdentityVWpkArchive : IPathMappedArchive, IArchiveEntryScann
         }
     }
 
+    public void PrepareAudioEvents(CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_eventAudio is not null) return;
+            if (!HasCompanionIndex) throw new InvalidOperationException("Wwise mounting requires a companion IDX.");
+            var catalog = string.Equals(Path.GetFileNameWithoutExtension(IndexPath), "wwise", StringComparison.OrdinalIgnoreCase)
+                ? _primary : _catalogs.GetOrMount("wwise", OpenCatalog);
+            if (catalog is null) throw new FileNotFoundException("Wwise companion index (wwise.idx) not found.");
+            var resolver = WwiseArchiveEventResolver.Build(catalog, IdentityVWwiseIndex.BundledIndexPath(), cancellationToken);
+            if (resolver.BankCount == 0) throw new InvalidDataException("No readable Wwise banks in wwise.idx.");
+            _audioCatalog = catalog;
+            RegisterAudioMounts();
+            _eventAudio = resolver;
+        }
+    }
+
+    public IReadOnlyList<string> GetAudioEventNames(CancellationToken cancellationToken)
+    {
+        PrepareAudioEvents(cancellationToken);
+        lock (_gate) return _eventAudio?.EventNames ?? [];
+    }
+
+    public IReadOnlyDictionary<AnimationAudioKey, string> GetAnimationAudioBindings(string animationPath,
+        string? modelPath, IReadOnlyList<AnimationAudioKey> keys, CancellationToken cancellationToken) =>
+        IdentityVAnimationAudio.Bind(this, animationPath, modelPath, keys, cancellationToken);
+
+    public AudioEventSwitch? GetAnimationSwitch(string animationPath, string? modelPath, CancellationToken cancellationToken) =>
+        IdentityVAnimationAudio.ReadRoleSwitch(this, animationPath, modelPath, cancellationToken);
+
+    public bool CanPreviewAudioEvent(string eventName, CancellationToken cancellationToken, AudioEventSwitch? selection = null)
+    {
+        PrepareAudioEvents(cancellationToken);
+        lock (_gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return _eventAudio?.CanPreview(IdentityVWwiseIndex.NormalizeEventName(eventName), cancellationToken, selection) == true;
+        }
+    }
+
+    private void RegisterAudioMounts()
+    {
+        if (_audioCatalog is null) return;
+        foreach (var path in _audioCatalog.PathResolver.OpenedPayloadPaths)
+            if (_mounted.Add(path)) Log.Info($"Mounted Wwise dependency: {Path.GetFileName(path)}");
+    }
+
+    public ArchiveEntry? ResolveAudioEvent(string eventName, CancellationToken cancellationToken) =>
+        ResolveAudioEvent(eventName, cancellationToken, null);
+
+    public ArchiveEntry? ResolveAudioEvent(string eventName, CancellationToken cancellationToken, AudioEventSwitch? selection)
+    {
+        PrepareAudioEvents(cancellationToken);
+        lock (_gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_disposed) return null;
+            try { return _eventAudio?.Resolve(IdentityVWwiseIndex.NormalizeEventName(eventName), cancellationToken, selection); }
+            finally { RegisterAudioMounts(); }
+        }
+    }
+
     public byte[]? ReadDependency(string logicalPath, CancellationToken cancellationToken)
     {
         lock (_gate)
@@ -400,6 +471,8 @@ public sealed class IdentityVWpkArchive : IPathMappedArchive, IArchiveEntryScann
                 _primary.Dispose();
                 _catalogs.Dispose();
                 _lookups.Clear();
+                _eventAudio = null;
+                _audioCatalog = null;
                 _mounted.Clear();
             }
         }

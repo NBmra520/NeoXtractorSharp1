@@ -35,6 +35,9 @@ public sealed partial class CocosResourceResolver
     private readonly Func<byte[], ImageData?>? _decodePng;
     private readonly string _sourceDirectory;
     private readonly string _packageRoot;
+    private readonly string _sourcePath;
+    private readonly Dictionary<JsonObject, string> _projectDirectories = [];
+    private readonly HashSet<string> _missing = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, int>? _visibleFiles;
     private readonly Dictionary<string, CocosTexture?> _imageCache = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Path, string Name), ImageData?> _spriteCache = [];
@@ -47,15 +50,80 @@ public sealed partial class CocosResourceResolver
     {
         _archive = archive;
         _decodePng = decodePng;
-        _sourceDirectory = GetDirectory((sourcePath ?? "").Replace('\\', '/').TrimStart('/'));
+        _sourcePath = (sourcePath ?? "").Replace('\\', '/').TrimStart('/');
+        _sourceDirectory = GetDirectory(_sourcePath);
         _packageRoot = archive is IArchiveDependencySource && archive is IPathMappedArchive { IndexPath: { } index }
             ? Path.GetFileNameWithoutExtension(index) : "";
     }
 
     public bool HasArchive => _archive is not null;
+    public IReadOnlyCollection<string> Missing => _missing;
+
+    /// <summary>Expands static project instances into a preview tree, keeping the owning CSB's resource directory.</summary>
+    public int ExpandProjects(JsonObject root)
+    {
+        if (_archive is null) return 0;
+        var templates = new Dictionary<string, (JsonObject Root, int Size)?>(StringComparer.OrdinalIgnoreCase);
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _sourcePath };
+        var count = 0;
+        // Limit the total cloned nodes, including repeated instances of small templates.
+        var remaining = 16_384;
+        Expand(root, _sourceDirectory);
+        return count;
+
+        void Expand(JsonObject tree, string directory)
+        {
+            // Snapshot this file's nodes before adding children with their own action-tag namespace.
+            foreach (var (_, node) in CocosRuntime.EnumerateWithPaths(tree).ToArray())
+            {
+                if (tree != root)
+                {
+                    node.Remove("actionTag");
+                    if (directory != _sourceDirectory) _projectDirectories[node] = directory;
+                }
+                if (CocosRuntime.NodeClass(node) != "ProjectNode" ||
+                    CocosRuntime.Text(node["details"]?["projectFile"]) is not { Length: > 0 } file ||
+                    !file.EndsWith(".csb", StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(file))) continue;
+
+                var found = false;
+                foreach (var path in ResolvePaths(file, directory))
+                {
+                    if (active.Contains(path) || active.Count >= 12 || remaining <= 0) break;
+                    if (!templates.TryGetValue(path, out var template))
+                    {
+                        try
+                        {
+                            if (ReadFile(path) is { } data && CocosBinaryParser.Parse(data.Data, path)["root"] is JsonObject child)
+                                template = (child, CocosRuntime.EnumerateWithPaths(child).Count());
+                        }
+                        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or NotSupportedException)
+                        {
+                            // Missing optional projects must leave their parent usable.
+                        }
+                        templates[path] = template;
+                    }
+                    if (template is not { } source) continue;
+                    if (source.Size > remaining) break;
+                    remaining -= source.Size;
+                    var instance = source.Root.DeepClone().AsObject();
+                    active.Add(path);
+                    Expand(instance, GetDirectory(path));
+                    active.Remove(path);
+                    var children = node["children"] as JsonArray;
+                    if (children is null) node["children"] = children = [];
+                    children.Insert(0, instance);
+                    count++;
+                    found = true;
+                    break;
+                }
+                if (!found) _missing.Add(file);
+            }
+        }
+    }
 
     /// <summary>load_resource: accepts a path string or a {path, plist} resource object.</summary>
-    public CocosTexture? LoadResource(JsonNode? resource)
+    public CocosTexture? LoadResource(JsonNode? resource, JsonObject? owner = null)
     {
         if (resource is null)
         {
@@ -79,16 +147,20 @@ public sealed partial class CocosResourceResolver
             return null;
         }
 
+        var directory = owner is not null && _projectDirectories.TryGetValue(owner, out var local)
+            ? local : _sourceDirectory;
         if (!string.IsNullOrEmpty(plist))
         {
-            var sprite = LoadSpriteFrame(plist, path);
+            var sprite = LoadSpriteFrame(plist, path, directory);
             if (sprite is not null)
             {
                 return sprite;
             }
         }
 
-        return Load(path);
+        var texture = Load(path, directory);
+        if (texture is null && _archive is not null) _missing.Add(path);
+        return texture;
     }
 
     public CocosTexture? Load(string relativePath) => Load(relativePath, _sourceDirectory);
@@ -128,10 +200,13 @@ public sealed partial class CocosResourceResolver
         return null;
     }
 
-    public CocosTexture? LoadSpriteFrame(string plistRelativePath, string spriteName)
+    public CocosTexture? LoadSpriteFrame(string plistRelativePath, string spriteName) =>
+        LoadSpriteFrame(plistRelativePath, spriteName, _sourceDirectory);
+
+    private CocosTexture? LoadSpriteFrame(string plistRelativePath, string spriteName, string directory)
     {
         if (string.IsNullOrEmpty(spriteName)) return null;
-        foreach (var path in ResolvePaths(plistRelativePath, _sourceDirectory))
+        foreach (var path in ResolvePaths(plistRelativePath, directory))
         {
             var key = (path, spriteName);
             if (!_spriteCache.TryGetValue(key, out var sprite))
@@ -147,6 +222,8 @@ public sealed partial class CocosResourceResolver
     public void Clear()
     {
         _visibleFiles = null;
+        _projectDirectories.Clear();
+        _missing.Clear();
         _imageCache.Clear();
         _spriteCache.Clear();
         _plistCache.Clear();

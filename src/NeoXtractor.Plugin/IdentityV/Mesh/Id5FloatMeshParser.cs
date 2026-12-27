@@ -51,8 +51,13 @@ internal sealed class Id5FloatMeshParser : IMeshParser
             colorTotal += (long)submesh.ColorLength * submesh.VertexCount;
         }
 
-        // position float3, normal float3, u16 tag, tangent float3, faces, UV, color.
-        var facesOffset = (long)header.DataStart + 36L * vertexCount + 2;
+        // position float3, normal float3, u16 tag, optional tangent float3, faces, UV, color.
+        var tangentOffset = (long)header.DataStart + 24L * vertexCount;
+        if (tangentOffset + 2 > header.EndOffset)
+            throw new InvalidDataException("Truncated tangent marker.");
+        var tangents = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan((int)tangentOffset, 2));
+        if (tangents > 1) throw new InvalidDataException("Unsupported float mesh tangent marker.");
+        var facesOffset = tangentOffset + 2 + 12L * vertexCount * tangents;
         var uvOffset = facesOffset + 6L * faceCount;
         var knownEnd = uvOffset + 8L * uvTotal + 4L * colorTotal;
         if (knownEnd > header.EndOffset || knownEnd > data.Length)
@@ -161,15 +166,73 @@ internal sealed class Id5FloatMeshParser : IMeshParser
         bones.Parents.AddRange(header.Parents);
         bones.Names.AddRange(header.Names);
         bones.Matrix.AddRange(header.Matrices);
-        for (var vertex = 0; vertex < vertexCount; vertex++)
+        var result = new MeshData { Version = 4, Type = 1, Mesh = mesh, Bones = bones };
+        if (bones.HasBones != 0 && TryReadSkin(data, (int)knownEnd, header.EndOffset, result))
         {
-            // The trailing block after the colour data is not decoded yet, so the
-            // skin is exported as a static mesh with neutral weights.
-            bones.Joints.Add([0, 0, 0, 0]);
-            bones.Weights.Add([1.0, 0.0, 0.0, 0.0]);
+            Log.Debug($"Decoded skin weights for {vertexCount} vertices.");
+        }
+        else
+        {
+            bones.SkinWeightsAvailable = false;
+            if (bones.HasBones != 0)
+                Log.Warning("Unrecognized float mesh skin layout; skeletal preview disabled.");
+            for (var vertex = 0; vertex < vertexCount; vertex++)
+            {
+                bones.Joints.Add([0, 0, 0, 0]);
+                bones.Weights.Add([1.0, 0.0, 0.0, 0.0]);
+            }
+        }
+        return result;
+    }
+
+    private static bool TryReadSkin(byte[] data, int offset, int end, MeshData result)
+    {
+        var bones = result.Bones;
+        foreach (var wide in new[] { true, false })
+        {
+            if (!wide && bones.Count > byte.MaxValue) continue;
+            var footer = offset + (wide ? 24L : 20L) * result.VertexCount;
+            if (footer + 4 > end) continue;
+            var bitCount = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan((int)footer, 4));
+            if (bitCount < bones.Count || bitCount > MaxBoneCount) continue;
+            var afterMask = (int)footer + 4 + (int)((bitCount + 7) / 8);
+            if (afterMask > end || (afterMask < end &&
+                !HasExtraGeometry(data.AsSpan(afterMask, end - afterMask)))) continue;
+
+            var reader = new MeshBinaryReader(data) { Position = offset };
+            try
+            {
+                NeoXMeshReader.ReadSkin(reader, result, wide);
+                if (reader.Position == footer) return true;
+            }
+            catch (InvalidDataException ex)
+            {
+                Log.Debug($"Float mesh skin stream rejected: {ex.Message}");
+            }
+            bones.Joints.Clear();
+            bones.Weights.Clear();
         }
 
-        return new MeshData { Version = 4, Type = 1, Mesh = mesh, Bones = bones };
+        return false;
+    }
+
+    private static bool HasExtraGeometry(ReadOnlySpan<byte> tail)
+    {
+        // Some scene props append a second indexed geometry stream after the bone mask.
+        if (tail.Length < 12) return false;
+        var vertices = BinaryPrimitives.ReadInt32LittleEndian(tail);
+        if (vertices is <= 0 or > MaxVertexCount || 12L + vertices * 12L > tail.Length) return false;
+        tail = tail[(4 + vertices * 12)..];
+        var indices = BinaryPrimitives.ReadInt32LittleEndian(tail);
+        if (indices is <= 0 or > MaxFaceCount * 3 || indices % 3 != 0 || 8L + indices * 2L > tail.Length)
+            return false;
+        for (var i = 0; i < indices; i++)
+            if (BinaryPrimitives.ReadUInt16LittleEndian(tail[(4 + i * 2)..]) >= vertices) return false;
+        tail = tail[(4 + indices * 2)..];
+        if (BinaryPrimitives.ReadInt32LittleEndian(tail) != vertices || 4 + vertices * 4 > tail.Length)
+            return false;
+        var padding = tail[(4 + vertices * 4)..];
+        return padding.Length < 16 && !padding.ContainsAnyExcept((byte)0);
     }
 
     /// <summary>

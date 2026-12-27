@@ -174,6 +174,11 @@ public static class CocosRuntime
             return asInt;
         }
 
+        if (jsonValue.TryGetValue<byte>(out var channel))
+        {
+            return channel;
+        }
+
         if (jsonValue.TryGetValue<long>(out long asLong))
         {
             return asLong;
@@ -276,14 +281,18 @@ public static class CocosRuntime
     }
 
     /// <summary>_node_local_cocos_transform: position/rotation/scale about the anchor.</summary>
-    public static CocosAffine BuildLocalTransform(JsonObject node, double width, double height)
+    public static CocosAffine BuildLocalTransform(JsonObject node, double width, double height,
+        CocosAnimationOverrides? overrides = null)
     {
-        double posX = DictFloat(node["position"], "x");
-        double posY = DictFloat(node["position"], "y");
-        double scaleX = DictFloat(node["scale"], "x", 1.0);
-        double scaleY = DictFloat(node["scale"], "y", 1.0);
-        double anchorX = width * DictFloat(node["anchorPoint"], "x");
-        double anchorY = height * DictFloat(node["anchorPoint"], "y");
+        var position = EffectiveProperty(node, overrides, "Position");
+        var scale = EffectiveProperty(node, overrides, "Scale");
+        var anchor = EffectiveProperty(node, overrides, "AnchorPoint");
+        double posX = DictFloat(position, "x");
+        double posY = DictFloat(position, "y");
+        double scaleX = DictFloat(scale, "x", 1.0);
+        double scaleY = DictFloat(scale, "y", 1.0);
+        double anchorX = width * DictFloat(anchor, "x");
+        double anchorY = height * DictFloat(anchor, "y");
 
         if (IgnoreAnchor(node))
         {
@@ -293,15 +302,16 @@ public static class CocosRuntime
 
         return CocosAffine.Translate(-anchorX, -anchorY)
             .Then(CocosAffine.Scale(scaleX, scaleY))
-            .Then(RotationBasis(node))
+            .Then(RotationBasis(node, overrides))
             .Then(CocosAffine.Translate(posX, posY));
     }
 
     /// <summary>_node_rotation_basis: independent X/Y skew angles in degrees.</summary>
-    public static CocosAffine RotationBasis(JsonObject node)
+    public static CocosAffine RotationBasis(JsonObject node, CocosAnimationOverrides? overrides = null)
     {
-        double rotationX = DictFloat(node["rotationSkew"], "x") * Math.PI / 180.0;
-        double rotationY = DictFloat(node["rotationSkew"], "y") * Math.PI / 180.0;
+        var rotation = EffectiveProperty(node, overrides, "RotationSkew");
+        double rotationX = DictFloat(rotation, "x") * Math.PI / 180.0;
+        double rotationY = DictFloat(rotation, "y") * Math.PI / 180.0;
         return new CocosAffine(
             Math.Cos(rotationY),
             -Math.Sin(rotationY),
@@ -311,35 +321,58 @@ public static class CocosRuntime
             0.0);
     }
 
-    /// <summary>Root canvas size: root size, else the first sized child, else 1280x720.</summary>
+    public static (double Width, double Height) LayoutSize(JsonObject node)
+    {
+        var width = Math.Max(0, DictFloat(node["size"], "width"));
+        var height = Math.Max(0, DictFloat(node["size"], "height"));
+        // Unconstrained rich text can store an enormous line limit in the width field.
+        if (width >= 1_000_000 && NodeClass(node) == "RichTextEx")
+        {
+            var text = Text(node["details"]?["text"]);
+            width = height * Math.Clamp(text?.Length ?? 0, 0, 128);
+        }
+        return (width, height);
+    }
+
     public static (double Width, double Height) CanvasSize(JsonObject root)
+    {
+        var bounds = CanvasBounds(root);
+        return (bounds.Width, bounds.Height);
+    }
+
+    public static (double X, double Y, double Width, double Height) CanvasBounds(JsonObject root)
     {
         double width = DictFloat(root["size"], "width");
         double height = DictFloat(root["size"], "height");
         if (width > 1.0 && height > 1.0)
         {
-            return (width, height);
+            return (0, 0, width, height);
         }
 
-        if (root["children"] is JsonArray children)
+        // Component roots have no canvas. Their origin can be inside or above the visible content.
+        double left = double.PositiveInfinity, bottom = double.PositiveInfinity;
+        double right = double.NegativeInfinity, top = double.NegativeInfinity;
+        Measure(root, CocosAffine.Identity);
+        return right > left && top > bottom ? (left, bottom, right - left, top - bottom) : (0, 0, 1280, 720);
+
+        void Measure(JsonObject node, CocosAffine parent)
         {
-            foreach (JsonNode? child in children)
+            if (!Bool(node["visible"], true)) return;
+            var (w, h) = LayoutSize(node);
+            var transform = BuildLocalTransform(node, w, h).Then(parent);
+            if (w > 0 && h > 0)
             {
-                if (child is not JsonObject childObject)
-                {
-                    continue;
-                }
-
-                double childWidth = DictFloat(childObject["size"], "width");
-                double childHeight = DictFloat(childObject["size"], "height");
-                if (childWidth > 1.0 && childHeight > 1.0)
-                {
-                    return (childWidth, childHeight);
-                }
+                var rect = transform.MapBounds(w, h);
+                if (!double.IsFinite(rect.X + rect.Y + rect.Width + rect.Height)) return;
+                left = Math.Min(left, rect.X);
+                bottom = Math.Min(bottom, rect.Y);
+                right = Math.Max(right, rect.X + rect.Width);
+                top = Math.Max(top, rect.Y + rect.Height);
+                if (Bool(node["details"]?["clipEnabled"])) return;
             }
+            if (node["children"] is JsonArray nested)
+                foreach (var child in nested.OfType<JsonObject>()) Measure(child, transform);
         }
-
-        return (1280.0, 720.0);
     }
 
     public static string NodeLabel(JsonObject node)

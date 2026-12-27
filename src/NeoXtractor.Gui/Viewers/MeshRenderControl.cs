@@ -217,21 +217,87 @@ public sealed class MeshRenderControl : Control
     public void LoadMesh(MeshData? mesh) => LoadMesh(mesh, null);
 
     private byte _alphaCutoff;
+    private byte[]? _sceneCutoffs;
+    private float _minHeight, _maxHeight;
+    private float _ceiling = float.PositiveInfinity;
+    private bool _hasDeformedGeometry;
 
     internal void LoadMesh(MeshData? mesh, ImageData?[]? faceTextures, byte alphaCutoff = 0)
     {
+        if (mesh is null)
+        {
+            UnloadMesh();
+            return;
+        }
         _mesh = mesh;
+        _hasDeformedGeometry = false;
         _faceTextures = faceTextures;
         _alphaCutoff = alphaCutoff;
+        _sceneCutoffs = null;
+        _ceiling = float.PositiveInfinity;
         BuildGeometry();
         _overlay.InvalidateVisual();
+        InvalidateVisual();
+    }
+
+    internal void LoadScene(SceneGeometry scene)
+    {
+        UnloadMesh();
+        _positions = scene.Positions;
+        _triangles = scene.Triangles;
+        _uv = scene.Uv;
+        _triangleTextures = scene.Textures;
+        _sceneCutoffs = scene.Cutoffs;
+        _hasVertexNormals = false;
+        FinishGeometry(scene.Uv.Length);
+        FrameCurrentPose();
+        SetSceneView(top: false);
+    }
+
+    internal void SetSceneView(bool top)
+    {
+        _camera.Focus();
+        _camera.SetOrthogonal(top ? 0 : -MathF.PI / 5, top ? MathF.PI / 2 : MathF.PI / 5);
+        InvalidateVisual();
+    }
+
+    internal void SetSceneCeiling(float fraction)
+    {
+        _ceiling = fraction >= 1 ? float.PositiveInfinity : float.Lerp(_minHeight, _maxHeight, fraction);
+        InvalidateVisual();
+    }
+
+    internal void SetDeformedGeometry(ReadOnlySpan<Vector3> positions, ReadOnlySpan<Vector3> normals)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_mesh is null || positions.Length != _positions.Length / 3 ||
+            (_hasVertexNormals && normals.Length != positions.Length))
+            throw new ArgumentException("Pose does not match the loaded mesh.");
+        for (var i = 0; i < positions.Length; i++)
+        {
+            var point = positions[i];
+            _positions[i * 3] = -point.X;
+            _positions[i * 3 + 1] = point.Y;
+            _positions[i * 3 + 2] = point.Z;
+            if (!_hasVertexNormals) continue;
+            var normal = normals[i];
+            _normals[i * 3] = -normal.X;
+            _normals[i * 3 + 1] = normal.Y;
+            _normals[i * 3 + 2] = normal.Z;
+        }
+        _hasDeformedGeometry = true;
+        BuildTriangleNormals();
+        _glGeometryDirty = true;
         InvalidateVisual();
     }
 
     public void UnloadMesh()
     {
         _mesh = null;
+        _hasDeformedGeometry = false;
         _faceTextures = null;
+        _sceneCutoffs = null;
+        _ceiling = float.PositiveInfinity;
         _triangleTextures = null;
         _uv = [];
         _visibleSourceTriangle = [];
@@ -261,7 +327,44 @@ public sealed class MeshRenderControl : Control
     /// <summary>Restores the initial camera orientation and frames the whole mesh.</summary>
     public void ResetView()
     {
-        _camera.Reset();
+        if (_sceneCutoffs is not null) SetSceneView(top: false);
+        else if (_hasDeformedGeometry) FrameCurrentPose();
+        else _camera.Reset();
+        InvalidateVisual();
+    }
+
+    internal void FollowRootDelta(Vector3 delta)
+    {
+        if (float.IsFinite(delta.X) && float.IsFinite(delta.Z))
+            _camera.TranslateTarget(new Vector3(-delta.X, 0f, delta.Z));
+    }
+
+    internal void FrameCurrentPose(float? orthographicYaw = null)
+    {
+        if (_positions.Length == 0) return;
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        for (var i = 0; i < _positions.Length; i += 3)
+        {
+            var p = new Vector3(_positions[i], _positions[i + 1], _positions[i + 2]);
+            if (!float.IsFinite(p.LengthSquared())) continue;
+            min = Vector3.Min(min, p);
+            max = Vector3.Max(max, p);
+        }
+        var center = (min + max) * 0.5f;
+        _minHeight = min.Y;
+        _maxHeight = max.Y;
+        if (!float.IsFinite(center.LengthSquared())) return;
+        var radiusSquared = 0f;
+        for (var i = 0; i < _positions.Length; i += 3)
+        {
+            var p = new Vector3(_positions[i], _positions[i + 1], _positions[i + 2]);
+            if (float.IsFinite(p.LengthSquared()))
+                radiusSquared = MathF.Max(radiusSquared, Vector3.DistanceSquared(p, center));
+        }
+        _camera.Frame(center, MathF.Sqrt(radiusSquared));
+        if (orthographicYaw is float yaw) _camera.SetOrthogonal(yaw, 0f);
+        else _camera.Reset();
         InvalidateVisual();
     }
 
@@ -380,6 +483,11 @@ public sealed class MeshRenderControl : Control
         }
 
         _triangles = cursor == triangles.Length ? triangles : triangles[..cursor];
+        FinishGeometry(count);
+    }
+
+    private void FinishGeometry(int count)
+    {
         BuildTriangleNormals();
         _edges = [];
         _edgesDirty = true;
@@ -407,7 +515,7 @@ public sealed class MeshRenderControl : Control
     {
         var triangles = _triangles;
         var triCount = triangles.Length / 3;
-        _triNormals = new float[triCount * 3];
+        if (_triNormals.Length != triCount * 3) _triNormals = new float[triCount * 3];
         for (var t = 0; t < triCount; t++)
         {
             var ia = triangles[t * 3];
@@ -496,7 +604,7 @@ public sealed class MeshRenderControl : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        if (_mesh is null)
+        if (_positions.Length == 0)
         {
             return;
         }
@@ -567,7 +675,7 @@ public sealed class MeshRenderControl : Control
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
-        if (_mesh is null || e.Delta.Y == 0)
+        if (_positions.Length == 0 || e.Delta.Y == 0)
         {
             return;
         }
@@ -701,7 +809,7 @@ public sealed class MeshRenderControl : Control
             return;
         }
 
-        if (_mesh is null || _triangles.Length == 0)
+        if (_triangles.Length == 0)
         {
             return;
         }
@@ -743,13 +851,13 @@ public sealed class MeshRenderControl : Control
 
     private void DrawOverlayContent(DrawingContext context)
     {
-        if (_mesh is null || _triangles.Length == 0)
+        if (_triangles.Length == 0)
         {
             DrawCenteredText(context, "No mesh loaded");
             return;
         }
 
-        if (DrawText)
+        if (DrawText && _mesh is not null)
         {
             DrawOverlay(context);
         }
@@ -815,7 +923,7 @@ public sealed class MeshRenderControl : Control
         var mvp = _camera.BuildMvp(width, height, out var rot);
         TransformVertices(mvp);
 
-        DrawGrid(mvp);
+        if (_sceneCutoffs is null) DrawGrid(mvp);
 
         if (Wireframe)
         {
@@ -923,7 +1031,7 @@ public sealed class MeshRenderControl : Control
             var clip = Vector4.Transform(
                 new Vector4(_positions[index], _positions[index + 1], _positions[index + 2], 1f), mvp);
             var w = clip.W;
-            _valid[i] = w > 0.0001f;
+            _valid[i] = w > 0.0001f && _positions[index + 1] <= _ceiling;
             if (!_valid[i])
             {
                 continue;
@@ -1188,6 +1296,7 @@ public sealed class MeshRenderControl : Control
         var stepW2 = (y0 - y1) * invArea;
         var color = unchecked((int)(0xFF000000u | ((uint)_visibleShade[v] * 0x010101u)));
         var texture = _triangleTextures?[_visibleSourceTriangle[v]];
+        var cutoff = _sceneCutoffs?[_visibleSourceTriangle[v]] ?? _alphaCutoff;
         var textureShade = _visibleShade[v] / 204f;
         var perspectiveTexture = texture is not null && _camera.Perspective;
         var uv0 = texture is null ? default : _uv[ia] * (perspectiveTexture ? z0 : 1f);
@@ -1228,7 +1337,7 @@ public sealed class MeshRenderControl : Control
                     var ty = Math.Clamp((int)(t * texture.Height), 0, texture.Height - 1);
                     var offset = (ty * texture.Width + tx) * 4;
                     var rgba = texture.Rgba;
-                    if (rgba[offset + 3] < _alphaCutoff) continue;
+                    if (rgba[offset + 3] < cutoff) continue;
                     var red = (uint)(rgba[offset] * textureShade);
                     var green = (uint)(rgba[offset + 1] * textureShade);
                     var blue = (uint)(rgba[offset + 2] * textureShade);

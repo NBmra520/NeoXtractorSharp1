@@ -26,6 +26,65 @@ internal sealed class IdentityVGimPreview : IGimPreviewProvider
 
     public IReadOnlyList<int> Variants(string path) => IdentityVSkinRecipes.Variants(Canonical(path));
 
+    // These are display hints only. The full scene still includes every layer.
+    public SceneModelLayer ClassifySceneModel(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+        if (name.Contains("pengzhuang") || name.Contains("_collision") || name.Contains("_bloom") ||
+            name.Contains("_fog0")) return SceneModelLayer.Helper;
+        if (name.Contains("_skybox") || name.Contains("_sky0") || name.Contains("_far0") ||
+            name.Contains("_yuanshan") || name.Contains("_mountain") || name.Contains("_moon0") ||
+            name.Contains("_cloud0") || name.Contains("_water0")) return SceneModelLayer.Backdrop;
+        if (name.Contains("_ceiling") || name.Contains("_roof") || name.Contains("_tianhuaban"))
+            return SceneModelLayer.Roof;
+        return SceneModelLayer.Model;
+    }
+
+    public IReadOnlyList<string> FindModelsForSkeleton(IArchiveReader archive, string skeletonPath, CancellationToken token)
+    {
+        var skeleton = IdentityVSkinResources.Normalize(Canonical(skeletonPath));
+        if (skeleton is null || !skeleton.Contains('/')) return [];
+        var directory = skeleton[..(skeleton.LastIndexOf('/') + 1)];
+        var candidates = new List<(string Path, ArchiveEntryHandle Handle)>();
+        foreach (var handle in archive.EnumerateEntries())
+        {
+            token.ThrowIfCancellationRequested();
+            var filename = handle.Info.Filename;
+            if (!filename.EndsWith(".gim", StringComparison.OrdinalIgnoreCase)) continue;
+            var path = Canonical(filename);
+            if (path.StartsWith(directory, StringComparison.Ordinal)) candidates.Add((path, handle));
+        }
+        var result = new List<string>();
+        foreach (var candidate in candidates.OrderBy(c => c.Path.Count(ch => ch == '/')).ThenBy(c => c.Path, StringComparer.Ordinal).Take(256))
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var entry = candidate.Handle.Decode();
+                if (entry.GetLoadError() is not null) continue;
+                var root = IdentityVSkinResources.Parse(entry.Data);
+                if (Skeleton(candidate.Path, root) == skeleton) result.Add(candidate.Path);
+            }
+            catch (Exception ex) when (ex is IOException or System.Xml.XmlException or ArgumentException or InvalidOperationException)
+            {
+                NeoXtractor.Core.Infrastructure.Log.Debug($"Cannot inspect model {candidate.Path}: {ex.Message}");
+            }
+            if (result.Count >= 64) break;
+        }
+        return result;
+    }
+
+    private static string? Skeleton(string modelPath, XElement root)
+    {
+        var reference = (string?)root.Element("SkeletonFile")?.Element("FileName")?.Attribute("Value");
+        if (string.IsNullOrWhiteSpace(reference)) return null;
+        var path = reference.Replace('\\', '/');
+        if (path.StartsWith('/') || path.StartsWith("chr/", StringComparison.Ordinal) ||
+            path.StartsWith("chr_player/", StringComparison.Ordinal) || path.StartsWith("chr_boss/", StringComparison.Ordinal))
+            return IdentityVSkinResources.Normalize(path);
+        return IdentityVSkinResources.Normalize(modelPath[..(modelPath.LastIndexOf('/') + 1)] + path);
+    }
+
     public GimScene Load(IArchiveReader archive, string path, byte[] descriptor, int? variant,
         Func<byte[], string, ImageData> decodeTexture, CancellationToken cancellationToken)
     {
@@ -61,6 +120,7 @@ internal sealed class IdentityVGimPreview : IGimPreviewProvider
                 diagnostics.Add($"Unavailable attachment: {model.Gim}");
                 continue;
             }
+            var attachmentBone = -1;
             if (model.Socket is { } socket)
             {
                 var node = root.Element("SocketObject")?.Elements().FirstOrDefault(x => (string?)x.Attribute("Name") == socket);
@@ -69,15 +129,27 @@ internal sealed class IdentityVGimPreview : IGimPreviewProvider
                     diagnostics.Add($"Unverified attachment placement: {socket}");
                     continue;
                 }
+                attachmentBone = BindingBone(body.Bones, node);
             }
+            var isBody = body is null;
             body ??= data;
-            Append(data, model);
+            if (isBody)
+            {
+                var bones = merged.Bones;
+                bones.HasBones = data.Bones.HasBones;
+                bones.SkinWeightsAvailable = data.Bones.SkinWeightsAvailable;
+                bones.Count = data.Bones.Count;
+                bones.Names.AddRange(data.Bones.Names);
+                bones.Parents.AddRange(data.Bones.Parents);
+                bones.Matrix.AddRange(data.Bones.Matrix);
+            }
+            Append(data, model, isBody, attachmentBone);
         }
         // A scene-wide cutoff is safe only when the entire model uses a single material.
         var cutoff = plan.Models is [{ Submeshes: [var single] }] ? single.AlphaCutoff : (byte)0;
-        return new GimScene(merged, [.. faceTextures], modelCount, parts, textured, diagnostics, cutoff);
+        return new GimScene(merged, [.. faceTextures], modelCount, parts, textured, diagnostics, cutoff, Skeleton(path, root));
 
-        void Append(MeshData data, IdentityVModelResources model)
+        void Append(MeshData data, IdentityVModelResources model, bool isBody, int attachmentBone)
         {
             var name = model.Gim;
             var mesh = data.Mesh;
@@ -148,6 +220,7 @@ internal sealed class IdentityVGimPreview : IGimPreviewProvider
                         {
                             indices[k] = index = destination.Position.Count;
                             destination.Position.Add(mesh.Position[k]);
+                            AddBinding(k);
                             destination.Normal.Add(k < mesh.Normal.Count ? mesh.Normal[k] : new double[3]);
                             destination.Uv.Add(k < mesh.Uv.Count ? mesh.Uv[k] : new double[2]);
                         }
@@ -162,6 +235,7 @@ internal sealed class IdentityVGimPreview : IGimPreviewProvider
             else
             {
                 destination.Position.AddRange(mesh.Position);
+                for (var k = 0; k < mesh.Position.Count; k++) AddBinding(k);
                 destination.Normal.AddRange(mesh.Normal.Count == mesh.Position.Count ? mesh.Normal :
                     Enumerable.Range(0, mesh.Position.Count).Select(_ => new double[3]));
                 destination.Uv.AddRange(data.HasUvs ? mesh.Uv :
@@ -173,24 +247,47 @@ internal sealed class IdentityVGimPreview : IGimPreviewProvider
             destination.Faces = destination.Face.Count;
             modelCount++;
 
+            void AddBinding(int vertex)
+            {
+                if (isBody && vertex < data.Bones.Joints.Count && vertex < data.Bones.Weights.Count)
+                {
+                    merged.Bones.Joints.Add(data.Bones.Joints[vertex]);
+                    merged.Bones.Weights.Add(data.Bones.Weights[vertex]);
+                }
+                else if (attachmentBone >= 0)
+                {
+                    merged.Bones.Joints.Add([attachmentBone]);
+                    merged.Bones.Weights.Add([1.0]);
+                }
+                else
+                {
+                    merged.Bones.Joints.Add([]);
+                    merged.Bones.Weights.Add([]);
+                }
+            }
+
             static bool Finite(double[] v) => v.Length >= 3 && double.IsFinite(v[0]) &&
                 double.IsFinite(v[1]) && double.IsFinite(v[2]);
         }
+    }
+
+    private static int BindingBone(Bones bones, XElement socket)
+    {
+        var name = (string?)socket.Attribute("BindingBone") ?? "";
+        var index = bones.Names.IndexOf(name);
+        if (index < 0)
+        {
+            name = name.Replace(' ', '_');
+            index = bones.Names.IndexOf(name);
+        }
+        return index >= 0 && index == bones.Names.LastIndexOf(name) ? index : -1;
     }
 
     private static bool PlaceAttachment(Bones parent, MeshData attachment, XElement socket)
     {
         var child = attachment.Bones;
         if (child.Matrix.Count == 0 || child.Matrix.Count != child.Parents.Count) return false;
-        var boneName = (string?)socket.Attribute("BindingBone") ?? "";
-        var bone = parent.Names.IndexOf(boneName);
-        if (bone < 0)
-        {
-            // The Identity V mesh reader normalizes spaces for mesh export.
-            var normalized = boneName.Replace(' ', '_');
-            bone = parent.Names.IndexOf(normalized);
-            if (bone != parent.Names.LastIndexOf(normalized)) return false;
-        }
+        var bone = BindingBone(parent, socket);
         if (bone < 0 || bone >= parent.Matrix.Count) return false;
         var position = ((string?)socket.Attribute("LocalPosition") ?? "")
             .Trim('(', ')', '[', ']').Split(',', StringSplitOptions.TrimEntries);

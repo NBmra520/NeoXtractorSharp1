@@ -31,6 +31,8 @@ public sealed class Bones
 {
     public int HasBones { get; set; }
 
+    public bool SkinWeightsAvailable { get; set; } = true;
+
     public List<int> Parents { get; } = [];
 
     public List<string> Names { get; } = [];

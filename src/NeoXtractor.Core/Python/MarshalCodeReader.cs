@@ -15,6 +15,17 @@ public static class MarshalCodeReader
     private sealed class MarshalCodeObject
     {
         public string? Filename { get; set; }
+        public IReadOnlyList<object?>? Constants { get; set; }
+    }
+
+    /// <summary>Reads the constants of a complete module without evaluating its bytecode.</summary>
+    public static IReadOnlyList<object?> ReadModuleConstants(byte[] data, string expectedFilename)
+    {
+        var reader = new Reader(data, Layout.Py311);
+        if (reader.ReadObject() is not MarshalCodeObject { Filename: { } filename, Constants: { } constants } ||
+            reader.Position != data.Length || filename.Replace('\\', '/') != expectedFilename)
+            throw new InvalidDataException("Unexpected Python module or code layout.");
+        return constants;
     }
 
     /// <summary>Return the top-level co_filename, or null when the dump cannot be parsed.</summary>
@@ -270,7 +281,8 @@ public static class MarshalCodeReader
                     ReadInt32(); // stacksize
                     ReadInt32(); // flags
                     ReadObject(depth + 1); // code
-                    ReadObject(depth + 1); // consts
+                    var constants = ReadObject(depth + 1);
+                    if (depth == 0) code.Constants = constants as IReadOnlyList<object?>;
                     ReadObject(depth + 1); // names
                     if (_layout != Layout.Py311)
                     {
