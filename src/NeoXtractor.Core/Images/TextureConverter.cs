@@ -17,11 +17,14 @@ public static class TextureConverter
 {
     private static readonly HashSet<string> KernelExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "dds", "psd", "pvr", "ktx", "ktx_low", "astc", "cbk",
+        "dds", "tga", "psd", "pvr", "ktx", "ktx_low", "astc", "cbk",
     };
 
     public static bool Supports(ReadOnlySpan<byte> data, string extension) =>
-        KernelExtensions.Contains(extension) || data.StartsWith("CompBlks"u8);
+        KernelExtensions.Contains(extension) || data.StartsWith("CompBlks"u8) || PvrOffset(data) >= 0;
+
+    private static int PvrOffset(ReadOnlySpan<byte> data) =>
+        data.StartsWith("PVR\x03"u8) ? 0 : data.StartsWith("ENONPVR\x03"u8) ? 4 : -1;
 
     /// <summary>Identify and convert image data to an ImageData (convert_image).</summary>
     public static ImageData Convert(byte[] data, string extension)
@@ -33,9 +36,12 @@ public static class TextureConverter
             return ConvertCompBlks(data);
         }
 
+        var pvrOffset = PvrOffset(data);
+        if (pvrOffset >= 0) return ConvertPvr(pvrOffset == 0 ? data : data[pvrOffset..]);
+
         return extension.ToLowerInvariant() switch
         {
-            "dds" => ConvertDds(data),
+            "dds" or "tga" => ConvertPfim(data),
             "psd" => ConvertPsd(data),
             "pvr" => ConvertPvr(data),
             "ktx" or "ktx_low" => ConvertKtx(data),
@@ -254,14 +260,21 @@ public static class TextureConverter
     /// <summary>Convert a raw ASTC container (astc_convert).</summary>
     public static ImageData ConvertAstc(byte[] data)
     {
-        if (data.Length < 16)
+        // The iOS client can store an ASTC-compressed PVR with an .astc suffix,
+        // optionally prefixed by NeoX's four-byte ENON marker.
+        var pvrOffset = PvrOffset(data);
+        if (pvrOffset >= 0) return ConvertPvr(pvrOffset == 0 ? data : data[pvrOffset..]);
+        if (data.Length < 16 || !data.AsSpan(0, 4).SequenceEqual(new byte[] { 0x13, 0xAB, 0xA1, 0x5C }))
         {
-            throw new InvalidDataException("Truncated ASTC header");
+            throw new InvalidDataException("Invalid raw ASTC header");
         }
         var blockX = data[4];
         var blockY = data[5];
         var width = data[7] | data[8] << 8 | data[9] << 16;
         var height = data[10] | data[11] << 8 | data[12] << 16;
+        if (width is <= 0 or > 16384 || height is <= 0 or > 16384 ||
+            blockX is < 4 or > 12 || blockY is < 4 or > 12 || data[6] != 1)
+            throw new InvalidDataException("Invalid or unsupported raw ASTC dimensions");
         return DecodeFormat("ASTC", data[16..], width, height, blockX, blockY);
     }
 
@@ -269,7 +282,9 @@ public static class TextureConverter
     /// Convert a DDS file using Pfim, with a fallback for DX10 BGRA/BGRX formats.
     /// </summary>
     /// <remarks>Volume textures return the first depth slice.</remarks>
-    public static ImageData ConvertDds(byte[] data)
+    public static ImageData ConvertDds(byte[] data) => ConvertPfim(data);
+
+    private static ImageData ConvertPfim(byte[] data)
     {
         try
         {

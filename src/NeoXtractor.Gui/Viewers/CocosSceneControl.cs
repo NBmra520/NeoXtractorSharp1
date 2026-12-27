@@ -20,7 +20,7 @@ internal sealed class CocosSceneControl : Control
     private const int MaxDepth = 200;
 
     private static readonly IBrush CanvasBackground = new SolidColorBrush(Color.Parse("#0f1720"));
-    private static readonly IBrush PlaceholderBrush = new SolidColorBrush(Color.Parse("#ff00ff"), 0.45);
+    private static readonly IPen MissingPen = new Pen(new SolidColorBrush(Color.Parse("#fbbf24"), 0.6), 1.0, new DashStyle([3, 3], 0));
     private static readonly IPen RootPen = new Pen(new SolidColorBrush(Color.Parse("#22c55e")), 1.5, new DashStyle([4, 3], 0));
     private static readonly IPen SelectionPen = new Pen(new SolidColorBrush(Color.Parse("#f59e0b")), 2.0, new DashStyle([4, 3], 0));
     private static readonly IBrush HintBrush = new SolidColorBrush(Color.Parse("#cbd5e1"));
@@ -33,9 +33,13 @@ internal sealed class CocosSceneControl : Control
     private string? _selectedPath;
     private double _rootWidth = 1280.0;
     private double _rootHeight = 720.0;
+    private Point _origin;
+    private int _missingCount;
+    private readonly Dictionary<JsonObject, int[]> _drawOrder = [];
     private double _zoom = 1.0;
     private Point _pan;
     private bool _needsFit;
+    private bool _autoFit;
     private bool _panning;
     private bool _leftPending;
     private Point _panStart;
@@ -46,9 +50,14 @@ internal sealed class CocosSceneControl : Control
     public CocosSceneControl()
     {
         ClipToBounds = true;
+        SizeChanged += (_, _) =>
+        {
+            if (_autoFit) Fit();
+        };
     }
 
     public event Action<string>? NodeSelected;
+    public event Action<CocosResourceResolver>? MissingChanged;
 
     public string? SelectedPath
     {
@@ -71,15 +80,28 @@ internal sealed class CocosSceneControl : Control
         double height,
         CocosResourceResolver? resolver,
         CocosAnimationOverrides? overrides,
-        string? selectedPath)
+        string? selectedPath,
+        Point origin = default)
     {
         DisposeBitmaps();
+        _missingCount = 0;
+        _origin = origin;
+        _drawOrder.Clear();
+        if (root is not null)
+        {
+            foreach (var (_, node) in CocosRuntime.EnumerateWithPaths(root))
+            {
+                if (node["children"] is JsonArray children && children.Any(child => CocosRuntime.Integer(child?["zOrder"]) != 0))
+                    _drawOrder[node] = Enumerable.Range(0, children.Count).OrderBy(i => CocosRuntime.Integer(children[i]?["zOrder"])).ToArray();
+            }
+        }
         _root = root;
         _rootWidth = Math.Max(width, 1.0);
         _rootHeight = Math.Max(height, 1.0);
         _resolver = resolver;
         _overrides = overrides;
         _selectedPath = selectedPath;
+        _autoFit = true;
         _needsFit = true;
         InvalidateVisual();
     }
@@ -123,6 +145,7 @@ internal sealed class CocosSceneControl : Control
     /// <summary>Re-fits the scene to the viewport; must be called outside the render pass.</summary>
     public void Fit()
     {
+        _autoFit = true;
         ComputeFit();
         InvalidateVisual();
     }
@@ -146,15 +169,23 @@ internal sealed class CocosSceneControl : Control
 
         _items.Clear();
         var view = CocosAffine.Scale(_zoom, _zoom).Then(CocosAffine.Translate(_pan.X, _pan.Y));
-        var rootToScene = CocosAffine.FlipY(_rootHeight).Then(view);
+        var rootToScene = CocosAffine.Translate(-_origin.X, -_origin.Y).Then(CocosAffine.FlipY(_rootHeight)).Then(view);
 
         context.DrawRectangle(
             null,
             RootPen,
             new Rect(_pan.X, _pan.Y, _rootWidth * _zoom, _rootHeight * _zoom));
 
-        DrawNode(context, _root, CocosRuntime.RootPath(_root), rootToScene, 1.0, 0);
+        DrawNode(context, _root, CocosRuntime.RootPath(_root), rootToScene, bounds, 0);
         DrawSelection(context);
+        if (_resolver is { } resolver && resolver.Missing.Count != _missingCount)
+        {
+            _missingCount = resolver.Missing.Count;
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(_resolver, resolver)) MissingChanged?.Invoke(resolver);
+            });
+        }
 
         if (_items.Count == 0)
         {
@@ -183,6 +214,7 @@ internal sealed class CocosSceneControl : Control
         double sceneY = (position.Y - _pan.Y) / oldZoom;
         _pan = new Point(position.X - sceneX * newZoom, position.Y - sceneY * newZoom);
         _zoom = newZoom;
+        _autoFit = false;
         _needsFit = false;
         InvalidateVisual();
         e.Handled = true;
@@ -239,6 +271,7 @@ internal sealed class CocosSceneControl : Control
             _pan.X + (position.X - _panStart.X),
             _pan.Y + (position.Y - _panStart.Y));
         _panStart = position;
+        _autoFit = false;
         _needsFit = false;
         InvalidateVisual();
         e.Handled = true;
@@ -278,7 +311,7 @@ internal sealed class CocosSceneControl : Control
         JsonObject node,
         string path,
         CocosAffine parentToScene,
-        double inheritedAlpha,
+        Rect clipBounds,
         int depth)
     {
         if (depth > MaxDepth)
@@ -292,12 +325,17 @@ internal sealed class CocosSceneControl : Control
             return;
         }
 
+        var color = CocosRuntime.EffectiveProperty(node, _overrides, "CColor") as JsonObject;
+        double nodeAlpha = CocosRuntime.Number(CocosRuntime.EffectiveProperty(node, _overrides, "Alpha"), 255.0) / 255.0;
+        double colorAlpha = color is null ? 1.0 : CocosRuntime.DictFloat(color, "a", 255.0) / 255.0;
+        // The parent's opacity is already on the drawing stack.
+        double alpha = Math.Min(1.0, nodeAlpha * colorAlpha);
+        if (alpha <= 0.0001) return;
         var details = node["details"] as JsonObject;
         JsonNode? resource = CocosRuntime.EffectiveProperty(node, _overrides, "FileData");
-        CocosTexture? texture = _resolver?.LoadResource(resource);
+        CocosTexture? texture = _resolver?.LoadResource(resource, node);
 
-        double sizeWidth = Math.Max(0.0, CocosRuntime.DictFloat(node["size"], "width"));
-        double sizeHeight = Math.Max(0.0, CocosRuntime.DictFloat(node["size"], "height"));
+        var (sizeWidth, sizeHeight) = CocosRuntime.LayoutSize(node);
         bool ignoreSize = CocosRuntime.Bool(node["ignoreSize"]);
         double baseWidth;
         double baseHeight;
@@ -312,18 +350,7 @@ internal sealed class CocosSceneControl : Control
             baseHeight = sizeHeight > 0.0 ? sizeHeight : texture?.Image.Height ?? 0;
         }
 
-        var color = CocosRuntime.EffectiveProperty(node, _overrides, "CColor") as JsonObject;
-        double nodeAlpha = CocosRuntime.Number(CocosRuntime.EffectiveProperty(node, _overrides, "Alpha"), 255.0) / 255.0;
-        double colorAlpha = color is null ? 1.0 : CocosRuntime.DictFloat(color, "a", 255.0) / 255.0;
-        double alpha = inheritedAlpha * nodeAlpha * colorAlpha;
-        if (alpha <= 0.0001)
-        {
-            return;
-        }
-
-        alpha = Math.Min(alpha, 1.0);
-
-        var local = CocosRuntime.BuildLocalTransform(node, baseWidth, baseHeight);
+        var local = CocosRuntime.BuildLocalTransform(node, baseWidth, baseHeight, _overrides);
         var nodeToScene = local.Then(parentToScene);
         var visual = CocosAffine.FlipY(baseHeight);
 
@@ -331,21 +358,32 @@ internal sealed class CocosSceneControl : Control
         bool flipY = CocosRuntime.Bool(node["flipY"]);
         if ((flipX || flipY) && baseWidth > 0.0 && baseHeight > 0.0)
         {
-            var flip = CocosAffine.Translate(baseWidth / 2.0, baseHeight / 2.0)
-                .Then(CocosAffine.Scale(flipX ? -1.0 : 1.0, flipY ? -1.0 : 1.0))
-                .Then(CocosAffine.Translate(-baseWidth / 2.0, -baseHeight / 2.0));
+            var flip = CocosAffine.Scale(flipX ? -1.0 : 1.0, flipY ? -1.0 : 1.0)
+                .Then(CocosAffine.Translate(flipX ? baseWidth : 0, flipY ? baseHeight : 0));
             visual = flip.Then(visual);
         }
 
         var matrix = visual.Then(nodeToScene);
         bool hasRect = baseWidth > 0.0 && baseHeight > 0.0;
-        if (hasRect)
-        {
-            _items.Add(new DrawItem(path, ToMatrix(matrix), baseWidth, baseHeight));
-        }
-
         using (context.PushOpacity(alpha))
         {
+            var clip = hasRect && IsClipContainer(node, details);
+            if (clip)
+            {
+                var bounds = matrix.MapBounds(baseWidth, baseHeight);
+                clipBounds = clipBounds.Intersect(new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+                if (clipBounds.Width <= 0 || clipBounds.Height <= 0) return;
+            }
+            using var scope = clip ? context.PushClip(clipBounds) : default;
+            _drawOrder.TryGetValue(node, out var order);
+            var children = node["children"] as JsonArray;
+            var next = 0;
+            if (children is not null && order is not null)
+            {
+                while (next < order.Length && CocosRuntime.Integer(children[order[next]]?["zOrder"]) < 0)
+                    DrawChild(order[next++]);
+            }
+            if (hasRect) _items.Add(new DrawItem(path, ToMatrix(matrix), baseWidth, baseHeight, clipBounds));
             var fill = texture is null ? PanelFill(details) : null;
             if (fill is not null && hasRect)
             {
@@ -357,42 +395,14 @@ internal sealed class CocosSceneControl : Control
                 }
             }
 
-            bool clip = hasRect && IsClipContainer(node, details);
-            if (clip)
-            {
-                var bounds = matrix.MapBounds(baseWidth, baseHeight);
-                using (context.PushClip(new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height)))
-                {
-                    DrawContent(context, node, details, texture, resource, matrix, baseWidth, baseHeight, color);
-                    DrawChildren(context, node, path, nodeToScene, alpha, depth);
-                }
-            }
-            else
-            {
-                DrawContent(context, node, details, texture, resource, matrix, baseWidth, baseHeight, color);
-                DrawChildren(context, node, path, nodeToScene, alpha, depth);
-            }
-        }
-    }
+            DrawContent(context, node, details, texture, resource, matrix, baseWidth, baseHeight, color);
+            if (children is null) return;
+            for (; next < children.Count; next++) DrawChild(order?[next] ?? next);
 
-    private void DrawChildren(
-        DrawingContext context,
-        JsonObject node,
-        string path,
-        CocosAffine nodeToScene,
-        double alpha,
-        int depth)
-    {
-        if (node["children"] is not JsonArray children)
-        {
-            return;
-        }
-
-        for (int index = 0; index < children.Count; index++)
-        {
-            if (children[index] is JsonObject child)
+            void DrawChild(int index)
             {
-                DrawNode(context, child, CocosRuntime.ChildPath(path, child, index), nodeToScene, alpha, depth + 1);
+                if (children?[index] is JsonObject child)
+                    DrawNode(context, child, CocosRuntime.ChildPath(path, child, index), nodeToScene, clipBounds, depth + 1);
             }
         }
     }
@@ -416,10 +426,7 @@ internal sealed class CocosSceneControl : Control
             {
                 using (context.PushTransform(ToMatrix(matrix)))
                 {
-                    context.DrawImage(
-                        bitmap,
-                        new Rect(0.0, 0.0, texture.Image.Width, texture.Image.Height),
-                        new Rect(0.0, 0.0, baseWidth, baseHeight));
+                    DrawTexture(context, bitmap, details, baseWidth, baseHeight);
                 }
             }
         }
@@ -427,7 +434,7 @@ internal sealed class CocosSceneControl : Control
         {
             using (context.PushTransform(ToMatrix(matrix)))
             {
-                context.FillRectangle(PlaceholderBrush, new Rect(0.0, 0.0, baseWidth, baseHeight));
+                context.DrawRectangle(null, MissingPen, new Rect(0.0, 0.0, baseWidth, baseHeight));
             }
         }
 
@@ -484,6 +491,44 @@ internal sealed class CocosSceneControl : Control
         using (context.PushTransform(ToMatrix(matrix)))
         {
             context.DrawText(formatted, new Point(0.0, offsetY));
+        }
+    }
+
+    private static void DrawTexture(DrawingContext context, Bitmap bitmap, JsonObject? details, double width, double height)
+    {
+        var source = bitmap.Size;
+        if (details?["capInsets"] is not JsonObject cap ||
+            !(CocosRuntime.Bool(details["scale9Enabled"]) || CocosRuntime.Bool(details["backgroundScale9Enabled"])))
+        {
+            context.DrawImage(bitmap, new Rect(source), new Rect(0, 0, width, height));
+            return;
+        }
+
+        var x = CocosRuntime.DictFloat(cap, "x");
+        var y = CocosRuntime.DictFloat(cap, "y");
+        var w = CocosRuntime.DictFloat(cap, "width");
+        var h = CocosRuntime.DictFloat(cap, "height");
+        if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > source.Width || y + h > source.Height)
+        {
+            context.DrawImage(bitmap, new Rect(source), new Rect(0, 0, width, height));
+            return;
+        }
+
+        // Keep border widths unless the target cannot fit both borders on that axis.
+        var scaleX = Math.Min(1, width / Math.Max(1, source.Width - w));
+        var scaleY = Math.Min(1, height / Math.Max(1, source.Height - h));
+        ReadOnlySpan<double> sx = [0, x, x + w, source.Width];
+        ReadOnlySpan<double> sy = [0, y, y + h, source.Height];
+        ReadOnlySpan<double> dx = [0, x * scaleX, width - (source.Width - x - w) * scaleX, width];
+        ReadOnlySpan<double> dy = [0, y * scaleY, height - (source.Height - y - h) * scaleY, height];
+        for (var row = 0; row < 3; row++)
+        for (var col = 0; col < 3; col++)
+        {
+            if (sx[col + 1] <= sx[col] || sy[row + 1] <= sy[row] ||
+                dx[col + 1] <= dx[col] || dy[row + 1] <= dy[row]) continue;
+            context.DrawImage(bitmap,
+                new Rect(sx[col], sy[row], sx[col + 1] - sx[col], sy[row + 1] - sy[row]),
+                new Rect(dx[col], dy[row], dx[col + 1] - dx[col], dy[row + 1] - dy[row]));
         }
     }
 
@@ -545,6 +590,7 @@ internal sealed class CocosSceneControl : Control
                 continue;
             }
 
+            using (context.PushClip(item.Clip))
             using (context.PushTransform(item.Matrix))
             {
                 context.DrawRectangle(null, SelectionPen, new Rect(0.0, 0.0, item.Width, item.Height));
@@ -580,10 +626,6 @@ internal sealed class CocosSceneControl : Control
             int green = Math.Clamp(CocosRuntime.Integer(color["g"], 255), 0, 255);
             int blue = Math.Clamp(CocosRuntime.Integer(color["b"], 255), 0, 255);
             tint = (uint)((red << 16) | (green << 8) | blue);
-            if (tint != 0xFFFFFFu)
-            {
-                image = Tint(image, red, green, blue);
-            }
         }
 
         var key = (texture.CacheKey, tint);
@@ -595,6 +637,8 @@ internal sealed class CocosSceneControl : Control
         Bitmap? bitmap;
         try
         {
+            if (tint != 0xFFFFFFu)
+                image = Tint(image, (int)(tint >> 16), (int)(tint >> 8) & 255, (int)tint & 255);
             using var stream = new MemoryStream(image.ToPngBytes());
             bitmap = new Bitmap(stream);
         }
@@ -663,6 +707,7 @@ internal sealed class CocosSceneControl : Control
     private static bool IsClipContainer(JsonObject node, JsonObject? details)
     {
         string classname = CocosRuntime.NodeClass(node);
+        if (classname == "Panel") return CocosRuntime.Bool(details?["clipEnabled"]);
         if (classname is not ("ScrollView" or "ListView" or "PageView"))
         {
             return false;
@@ -676,6 +721,7 @@ internal sealed class CocosSceneControl : Control
         for (int index = _items.Count - 1; index >= 0; index--)
         {
             DrawItem item = _items[index];
+            if (!item.Clip.Contains(position) || !item.Matrix.HasInverse) continue;
             var inverse = FromMatrix(item.Matrix).Invert();
             var (x, y) = inverse.Map(position.X, position.Y);
             if (x >= 0.0 && y >= 0.0 && x <= item.Width && y <= item.Height)
@@ -693,22 +739,5 @@ internal sealed class CocosSceneControl : Control
     private static CocosAffine FromMatrix(Matrix matrix) =>
         new(matrix.M11, matrix.M12, matrix.M21, matrix.M22, matrix.M31, matrix.M32);
 
-    private sealed class DrawItem
-    {
-        public DrawItem(string path, Matrix matrix, double width, double height)
-        {
-            Path = path;
-            Matrix = matrix;
-            Width = width;
-            Height = height;
-        }
-
-        public string Path { get; }
-
-        public Matrix Matrix { get; }
-
-        public double Width { get; }
-
-        public double Height { get; }
-    }
+    private sealed record DrawItem(string Path, Matrix Matrix, double Width, double Height, Rect Clip);
 }

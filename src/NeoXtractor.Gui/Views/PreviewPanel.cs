@@ -189,7 +189,7 @@ public sealed class PreviewPanel : UserControl
         UpdateActions();
 
         var isText = entry.DataFlags.HasFlag(ArchiveEntryDataFlags.Text);
-        index = ViewerRegistry.FindBestViewerIndex(_viewers, entry.Extension, isText);
+        index = ViewerRegistry.FindBestViewerIndex(_viewers, entry.Extension, isText, entry.SourceExtension);
         if (index >= 0)
         {
             return true;
@@ -237,11 +237,11 @@ public sealed class PreviewPanel : UserControl
     {
         var generation = ++_loadGeneration;
         _message.Text = "Loading preview…";
-        _message.IsVisible = true;
+        _message.IsVisible = viewer is not SceneViewer;
         HideCurrentViewer();
 
         _currentViewer = viewer;
-        viewer.Opacity = 0;
+        viewer.Opacity = viewer is SceneViewer ? 1 : 0;
         viewer.IsVisible = true;
         UpdateActions();
         var index = _viewers.IndexOf(viewer);

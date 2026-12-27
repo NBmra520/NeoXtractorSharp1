@@ -734,7 +734,7 @@ public partial class MainWindow : Window
         var isText = entry.DataFlags.HasFlag(ArchiveEntryDataFlags.Text);
         var viewer = Preview.Viewers[
             Math.Max(0, ViewerRegistry.FindBestViewerIndex(
-                Preview.Viewers, entry.Extension, isText))];
+                Preview.Viewers, entry.Extension, isText, entry.SourceExtension))];
         await OpenEntryWithAsync(entry, viewer.GetType());
     }
 

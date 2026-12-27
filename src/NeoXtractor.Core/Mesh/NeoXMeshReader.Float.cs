@@ -214,7 +214,7 @@ public static partial class NeoXMeshReader
         return index == (wide ? ushort.MaxValue : byte.MaxValue) ? -1 : index;
     }
 
-    private static void ReadSkin(MeshBinaryReader reader, MeshData result, bool wide)
+    public static void ReadSkin(MeshBinaryReader reader, MeshData result, bool wide)
     {
         var bones = result.Bones;
         for (var i = 0; i < result.VertexCount; i++)

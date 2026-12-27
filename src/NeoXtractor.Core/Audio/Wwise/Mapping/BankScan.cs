@@ -14,6 +14,7 @@ public sealed class HircObject
     }
 
     public int HircType { get; }
+    internal uint BankVersion { get; init; }
     public string Bank { get; }
     public byte[] Data { get; }
 }
@@ -58,6 +59,7 @@ public sealed class BankDatabase
     public int AddBankBytes(byte[] raw, string bank = "")
     {
         var count = 0;
+        uint bankVersion = 0;
         var offset = 0;
         while (offset + 8 <= raw.Length)
         {
@@ -67,7 +69,7 @@ public sealed class BankDatabase
             {
                 if (offset + 12 <= raw.Length)
                 {
-                    Version = U32(raw, offset + 8);
+                    bankVersion = Version = U32(raw, offset + 8);
                 }
             }
             else if (tag.SequenceEqual("DIDX"u8) && size >= 12)
@@ -100,7 +102,8 @@ public sealed class BankDatabase
                     }
                     var objId = U32(raw, body);
                     var length = Math.Min(itemSize, raw.Length - body);
-                    Objects.TryAdd(objId, new HircObject(hircType, bank, raw.AsSpan(body, length).ToArray()));
+                    Objects.TryAdd(objId, new HircObject(hircType, bank, raw.AsSpan(body, length).ToArray())
+                        { BankVersion = bankVersion });
                     count++;
                     pos = body + itemSize;
                 }

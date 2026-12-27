@@ -35,6 +35,7 @@ public static class PathRestorer
                          Path.Combine(root, "id5mapping", "paths", "path_index.bin"),
                          // Data shipped inside the plugin folder.
                          Path.Combine(root, "plugins", "IdentityV", "data", "path_index.bin"),
+                         Path.Combine(root, "data", "path_index.bin"),
                          Path.Combine(root, "path_index.bin"),
                      })
             {

@@ -23,6 +23,8 @@ internal sealed class MeshCamera
         Focus();
     }
 
+    public void TranslateTarget(Vector3 offset) => _center += offset;
+
     public void Focus()
     {
         _pan = Vector2.Zero;

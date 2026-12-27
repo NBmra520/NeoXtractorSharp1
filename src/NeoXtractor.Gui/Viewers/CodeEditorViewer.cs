@@ -8,6 +8,7 @@ using Avalonia.Media;
 using AvaloniaEdit;
 using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Infrastructure;
+using NeoXtractor.Core.XmlConverter;
 using NeoXtractor.Gui.Theme;
 using NeoXtractor.Gui.Viewers.Syntax;
 
@@ -115,10 +116,30 @@ public sealed class CodeEditorViewer : ViewerBase
 
     public override void SetFile(ArchiveEntry entry)
     {
-        var text = Encoding.UTF8.GetString(entry.Data).Replace("\r\n", "\n");
-        _editor.Text = text;
+        var data = entry.Data;
+        var language = ResolveLanguage(entry.Filename, entry.Extension);
+        string text;
+        if (data.AsSpan().StartsWith(CustomBinParser.Magic))
+        {
+            try
+            {
+                text = CustomBinXmlExporter.Convert(data);
+                language = "xml";
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException or ArgumentException or OverflowException or System.Xml.XmlException)
+            {
+                Log.Warning($"Binary XML preview failed for {entry.Filename}: {e.Message}");
+                text = "Binary XML preview failed. Open Hex Viewer to see the original bytes.";
+                language = "text";
+            }
+        }
+        else
+        {
+            text = Encoding.UTF8.GetString(data);
+        }
+        _editor.Text = text.Replace("\r\n", "\n");
 
-        _currentLanguage = ResolveLanguage(entry.Filename, entry.Extension);
+        _currentLanguage = language;
         SelectLanguage(_currentLanguage);
         ApplyLanguage(_currentLanguage);
         UpdateCursor();

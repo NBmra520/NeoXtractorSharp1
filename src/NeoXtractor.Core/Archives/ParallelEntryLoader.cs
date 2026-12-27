@@ -5,7 +5,7 @@ using NeoXtractor.Core.Infrastructure;
 namespace NeoXtractor.Core.Archives;
 
 /// <summary>Optional scan path for readers that can classify entries without retaining a payload.</summary>
-internal interface IArchiveEntryScanner
+public interface IArchiveEntryScanner
 {
     ArchiveEntry ScanEntry(int index);
 }

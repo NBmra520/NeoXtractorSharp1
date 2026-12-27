@@ -11,6 +11,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
 using NeoXtractor.Core.Infrastructure;
+using NeoXtractor.Core.Images;
 using NeoXtractor.Core.Mesh;
 using NeoXtractor.Gui.Theme;
 
@@ -36,6 +37,10 @@ public sealed class MeshRenderControl : Control
     private static readonly int GridSteps = 10;
 
     private MeshData? _mesh;
+    private ImageData?[]? _faceTextures;
+    private ImageData?[]? _triangleTextures;
+    private Vector2[] _uv = [];
+    private int[] _visibleSourceTriangle = [];
 
     // Flattened geometry, rebuilt whenever a mesh is loaded.
     private float[] _positions = [];
@@ -101,13 +106,15 @@ public sealed class MeshRenderControl : Control
         Pan,
     }
 
-    public MeshRenderControl()
+    public MeshRenderControl() : this(true) { }
+
+    internal MeshRenderControl(bool allowGpu)
     {
         Focusable = true;
         ClipToBounds = true;
 
         var preference = Environment.GetEnvironmentVariable("NEOXT_MESH_GPU");
-        _gpuRequested = !string.Equals(preference, "0", StringComparison.OrdinalIgnoreCase)
+        _gpuRequested = allowGpu && !string.Equals(preference, "0", StringComparison.OrdinalIgnoreCase)
                         && !string.Equals(preference, "off", StringComparison.OrdinalIgnoreCase);
 
         _overlay = new MeshOverlay(this) { IsHitTestVisible = false };
@@ -207,16 +214,93 @@ public sealed class MeshRenderControl : Control
 
     public bool DrawText { get; set; } = true;
 
-    public void LoadMesh(MeshData? mesh)
+    public void LoadMesh(MeshData? mesh) => LoadMesh(mesh, null);
+
+    private byte _alphaCutoff;
+    private byte[]? _sceneCutoffs;
+    private float _minHeight, _maxHeight;
+    private float _ceiling = float.PositiveInfinity;
+    private bool _hasDeformedGeometry;
+
+    internal void LoadMesh(MeshData? mesh, ImageData?[]? faceTextures, byte alphaCutoff = 0)
     {
+        if (mesh is null)
+        {
+            UnloadMesh();
+            return;
+        }
         _mesh = mesh;
+        _hasDeformedGeometry = false;
+        _faceTextures = faceTextures;
+        _alphaCutoff = alphaCutoff;
+        _sceneCutoffs = null;
+        _ceiling = float.PositiveInfinity;
         BuildGeometry();
+        _overlay.InvalidateVisual();
+        InvalidateVisual();
+    }
+
+    internal void LoadScene(SceneGeometry scene)
+    {
+        UnloadMesh();
+        _positions = scene.Positions;
+        _triangles = scene.Triangles;
+        _uv = scene.Uv;
+        _triangleTextures = scene.Textures;
+        _sceneCutoffs = scene.Cutoffs;
+        _hasVertexNormals = false;
+        FinishGeometry(scene.Uv.Length);
+        FrameCurrentPose();
+        SetSceneView(top: false);
+    }
+
+    internal void SetSceneView(bool top)
+    {
+        _camera.Focus();
+        _camera.SetOrthogonal(top ? 0 : -MathF.PI / 5, top ? MathF.PI / 2 : MathF.PI / 5);
+        InvalidateVisual();
+    }
+
+    internal void SetSceneCeiling(float fraction)
+    {
+        _ceiling = fraction >= 1 ? float.PositiveInfinity : float.Lerp(_minHeight, _maxHeight, fraction);
+        InvalidateVisual();
+    }
+
+    internal void SetDeformedGeometry(ReadOnlySpan<Vector3> positions, ReadOnlySpan<Vector3> normals)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_mesh is null || positions.Length != _positions.Length / 3 ||
+            (_hasVertexNormals && normals.Length != positions.Length))
+            throw new ArgumentException("Pose does not match the loaded mesh.");
+        for (var i = 0; i < positions.Length; i++)
+        {
+            var point = positions[i];
+            _positions[i * 3] = -point.X;
+            _positions[i * 3 + 1] = point.Y;
+            _positions[i * 3 + 2] = point.Z;
+            if (!_hasVertexNormals) continue;
+            var normal = normals[i];
+            _normals[i * 3] = -normal.X;
+            _normals[i * 3 + 1] = normal.Y;
+            _normals[i * 3 + 2] = normal.Z;
+        }
+        _hasDeformedGeometry = true;
+        BuildTriangleNormals();
+        _glGeometryDirty = true;
         InvalidateVisual();
     }
 
     public void UnloadMesh()
     {
         _mesh = null;
+        _hasDeformedGeometry = false;
+        _faceTextures = null;
+        _sceneCutoffs = null;
+        _ceiling = float.PositiveInfinity;
+        _triangleTextures = null;
+        _uv = [];
+        _visibleSourceTriangle = [];
         _positions = [];
         _normals = [];
         _triangles = [];
@@ -236,13 +320,51 @@ public sealed class MeshRenderControl : Control
         _lineMinY = [];
         _lineMaxY = [];
         _glGeometryDirty = true;
+        _overlay.InvalidateVisual();
         InvalidateVisual();
     }
 
     /// <summary>Restores the initial camera orientation and frames the whole mesh.</summary>
     public void ResetView()
     {
-        _camera.Reset();
+        if (_sceneCutoffs is not null) SetSceneView(top: false);
+        else if (_hasDeformedGeometry) FrameCurrentPose();
+        else _camera.Reset();
+        InvalidateVisual();
+    }
+
+    internal void FollowRootDelta(Vector3 delta)
+    {
+        if (float.IsFinite(delta.X) && float.IsFinite(delta.Z))
+            _camera.TranslateTarget(new Vector3(-delta.X, 0f, delta.Z));
+    }
+
+    internal void FrameCurrentPose(float? orthographicYaw = null)
+    {
+        if (_positions.Length == 0) return;
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        for (var i = 0; i < _positions.Length; i += 3)
+        {
+            var p = new Vector3(_positions[i], _positions[i + 1], _positions[i + 2]);
+            if (!float.IsFinite(p.LengthSquared())) continue;
+            min = Vector3.Min(min, p);
+            max = Vector3.Max(max, p);
+        }
+        var center = (min + max) * 0.5f;
+        _minHeight = min.Y;
+        _maxHeight = max.Y;
+        if (!float.IsFinite(center.LengthSquared())) return;
+        var radiusSquared = 0f;
+        for (var i = 0; i < _positions.Length; i += 3)
+        {
+            var p = new Vector3(_positions[i], _positions[i + 1], _positions[i + 2]);
+            if (float.IsFinite(p.LengthSquared()))
+                radiusSquared = MathF.Max(radiusSquared, Vector3.DistanceSquared(p, center));
+        }
+        _camera.Frame(center, MathF.Sqrt(radiusSquared));
+        if (orthographicYaw is float yaw) _camera.SetOrthogonal(yaw, 0f);
+        else _camera.Reset();
         InvalidateVisual();
     }
 
@@ -319,6 +441,15 @@ public sealed class MeshRenderControl : Control
         }
 
         var triangles = new int[triCount * 3];
+        _uv = [];
+        _triangleTextures = null;
+        if (_faceTextures?.Length == faceCount && _mesh.HasUvs)
+        {
+            _triangleTextures = new ImageData?[triCount];
+            _uv = _mesh.Mesh.Uv.Select(uv => uv.Length >= 2 &&
+                double.IsFinite(uv[0]) && double.IsFinite(uv[1])
+                ? new Vector2((float)uv[0], (float)uv[1]) : Vector2.Zero).ToArray();
+        }
         var cursor = 0;
         var maxIndex = 0;
         for (var i = 0; i < faceCount; i++)
@@ -338,6 +469,9 @@ public sealed class MeshRenderControl : Control
                 {
                     continue;
                 }
+                // Preserve the face's source material even when a polygon fans out.
+                if (_triangleTextures is not null)
+                    _triangleTextures[cursor / 3] = _faceTextures![i];
                 // Swap the first two indices like ProcessedMeshData does.
                 triangles[cursor++] = b;
                 triangles[cursor++] = a;
@@ -349,6 +483,11 @@ public sealed class MeshRenderControl : Control
         }
 
         _triangles = cursor == triangles.Length ? triangles : triangles[..cursor];
+        FinishGeometry(count);
+    }
+
+    private void FinishGeometry(int count)
+    {
         BuildTriangleNormals();
         _edges = [];
         _edgesDirty = true;
@@ -376,7 +515,7 @@ public sealed class MeshRenderControl : Control
     {
         var triangles = _triangles;
         var triCount = triangles.Length / 3;
-        _triNormals = new float[triCount * 3];
+        if (_triNormals.Length != triCount * 3) _triNormals = new float[triCount * 3];
         for (var t = 0; t < triCount; t++)
         {
             var ia = triangles[t * 3];
@@ -465,7 +604,7 @@ public sealed class MeshRenderControl : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        if (_mesh is null)
+        if (_positions.Length == 0)
         {
             return;
         }
@@ -536,7 +675,7 @@ public sealed class MeshRenderControl : Control
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
-        if (_mesh is null || e.Delta.Y == 0)
+        if (_positions.Length == 0 || e.Delta.Y == 0)
         {
             return;
         }
@@ -670,7 +809,7 @@ public sealed class MeshRenderControl : Control
             return;
         }
 
-        if (_mesh is null || _triangles.Length == 0)
+        if (_triangles.Length == 0)
         {
             return;
         }
@@ -712,13 +851,13 @@ public sealed class MeshRenderControl : Control
 
     private void DrawOverlayContent(DrawingContext context)
     {
-        if (_mesh is null || _triangles.Length == 0)
+        if (_triangles.Length == 0)
         {
             DrawCenteredText(context, "No mesh loaded");
             return;
         }
 
-        if (DrawText)
+        if (DrawText && _mesh is not null)
         {
             DrawOverlay(context);
         }
@@ -784,7 +923,7 @@ public sealed class MeshRenderControl : Control
         var mvp = _camera.BuildMvp(width, height, out var rot);
         TransformVertices(mvp);
 
-        DrawGrid(mvp);
+        if (_sceneCutoffs is null) DrawGrid(mvp);
 
         if (Wireframe)
         {
@@ -892,7 +1031,7 @@ public sealed class MeshRenderControl : Control
             var clip = Vector4.Transform(
                 new Vector4(_positions[index], _positions[index + 1], _positions[index + 2], 1f), mvp);
             var w = clip.W;
-            _valid[i] = w > 0.0001f;
+            _valid[i] = w > 0.0001f && _positions[index + 1] <= _ceiling;
             if (!_valid[i])
             {
                 continue;
@@ -994,6 +1133,7 @@ public sealed class MeshRenderControl : Control
             _visibleShade = new float[triCount];
             _visibleMinY = new int[triCount];
             _visibleMaxY = new int[triCount];
+            _visibleSourceTriangle = new int[triCount];
         }
 
         var width = _pixelWidth;
@@ -1060,6 +1200,7 @@ public sealed class MeshRenderControl : Control
             }
 
             var slot = count * 3;
+            _visibleSourceTriangle[count] = t;
             _visibleIndex[slot] = ia;
             _visibleIndex[slot + 1] = ib;
             _visibleIndex[slot + 2] = ic;
@@ -1154,6 +1295,13 @@ public sealed class MeshRenderControl : Control
         var stepW1 = (y2 - y0) * invArea;
         var stepW2 = (y0 - y1) * invArea;
         var color = unchecked((int)(0xFF000000u | ((uint)_visibleShade[v] * 0x010101u)));
+        var texture = _triangleTextures?[_visibleSourceTriangle[v]];
+        var cutoff = _sceneCutoffs?[_visibleSourceTriangle[v]] ?? _alphaCutoff;
+        var textureShade = _visibleShade[v] / 204f;
+        var perspectiveTexture = texture is not null && _camera.Perspective;
+        var uv0 = texture is null ? default : _uv[ia] * (perspectiveTexture ? z0 : 1f);
+        var uv1 = texture is null ? default : _uv[ib] * (perspectiveTexture ? z1 : 1f);
+        var uv2 = texture is null ? default : _uv[ic] * (perspectiveTexture ? z2 : 1f);
 
         for (var y = minY; y <= maxY; y++)
         {
@@ -1179,8 +1327,27 @@ public sealed class MeshRenderControl : Control
                     continue;
                 }
 
+                if (texture is not null)
+                {
+                    var uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+                    if (perspectiveTexture) uv /= inverseW;
+                    var u = uv.X - MathF.Floor(uv.X);
+                    var t = uv.Y - MathF.Floor(uv.Y);
+                    var tx = Math.Clamp((int)(u * texture.Width), 0, texture.Width - 1);
+                    var ty = Math.Clamp((int)(t * texture.Height), 0, texture.Height - 1);
+                    var offset = (ty * texture.Width + tx) * 4;
+                    var rgba = texture.Rgba;
+                    if (rgba[offset + 3] < cutoff) continue;
+                    var red = (uint)(rgba[offset] * textureShade);
+                    var green = (uint)(rgba[offset + 1] * textureShade);
+                    var blue = (uint)(rgba[offset + 2] * textureShade);
+                    pixels[index] = unchecked((int)(0xFF000000u | (red << 16) | (green << 8) | blue));
+                }
+                else
+                {
+                    pixels[index] = color;
+                }
                 depth[index] = inverseW;
-                pixels[index] = color;
             }
         }
     }
