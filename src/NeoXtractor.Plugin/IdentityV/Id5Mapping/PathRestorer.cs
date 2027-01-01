@@ -181,7 +181,10 @@ public static class PathRestorer
         var index = GetPathIndex(pathIndexPath);
         var restored = index is null
             ? 0
-            : VfsPathRestorer.Restore(reader, thyPaths ?? IdentityVHashTablePaths.FindForArchive(idxPath, requireCompanion: true), index);
+            : VfsPathRestorer.Restore(
+                reader,
+                thyPaths ?? IdentityVHashTablePaths.FindForArchive(idxPath, requireCompanion: true),
+                index.ForPackage(stem));
 
         // `script` modules carry their own path; use it where the tables did not.
         if (stem == "script")

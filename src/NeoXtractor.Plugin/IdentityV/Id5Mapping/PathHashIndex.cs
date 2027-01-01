@@ -18,6 +18,7 @@ public sealed class PathHashIndex : IVfsPathIndex
     private const int HeaderLength = 8 + 18 * 4; // "<8s18I"
     public const uint SeedKey = 163;
     public const uint SeedItem = 16361;
+    private const uint CollisionSeed = 123;
 
     private readonly byte[] _data;
     private readonly ushort[] _dtab;
@@ -31,6 +32,7 @@ public sealed class PathHashIndex : IVfsPathIndex
     private readonly uint[] _ovfKey;
     private readonly ushort[] _ovfDir;
     private readonly uint[] _ovfOff;
+    private readonly Lazy<Dictionary<(uint Key, uint Item), uint>> _collisionKeys;
 
     public uint N { get; }
     public uint M { get; }
@@ -81,6 +83,7 @@ public sealed class PathHashIndex : IVfsPathIndex
         _ovfKey = ReadUInt32Array(_data, ovfOff, end);
         _ovfDir = ReadUInt16Array(_data, end, end + 2 * OverflowCount);
         _ovfOff = ReadUInt32Array(_data, end + 2 * OverflowCount, end + 6 * OverflowCount);
+        _collisionKeys = new(BuildCollisionKeys);
     }
 
     private static uint[] ReadUInt32Array(byte[] data, uint start, uint end)
@@ -168,8 +171,7 @@ public sealed class PathHashIndex : IVfsPathIndex
         return (uint)lo;
     }
 
-    /// <summary>Return the path whose double hash is (key, item), else null.</summary>
-    public string? Lookup(uint key, uint? item)
+    private string? LookupPrimary(uint key, uint? item)
     {
         Span<byte> keyBytes = stackalloc byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(keyBytes, key);
@@ -178,7 +180,68 @@ public sealed class PathHashIndex : IVfsPathIndex
         var bucket = g % BucketCount;
         var slot = (g % M + _dtab[bucket] * (f % M) % M) % M;
         var offset = _slotRec[slot];
-        if (offset != Empty && LookupPath(_slotDir[slot], _slotGid[slot], offset, item) is { } match)
+        return offset == Empty ? null : LookupPath(_slotDir[slot], _slotGid[slot], offset, item);
+    }
+
+    private Dictionary<(uint Key, uint Item), uint> BuildCollisionKeys()
+    {
+        // THY can repeat both colliding names under seed 123. NXTR groups them under seed 163.
+        var result = new Dictionary<(uint Key, uint Item), uint>();
+        byte[]? first = null;
+        for (var i = 0; i < _ovfKey.Length; i++)
+        {
+            var key = _ovfKey[i];
+            if (i == 0 || _ovfKey[i - 1] != key)
+            {
+                var primary = LookupPrimary(key, null);
+                first = primary is null ? null : RelativeBytes(primary);
+                // An overflow-only key can address another key's primary slot.
+                if (first is not null && XxHash.Hash32(first, SeedKey) != key)
+                {
+                    first = null;
+                }
+            }
+
+            var path = LookupPath(_ovfDir[i], OverflowGid(i), _ovfOff[i], null)!;
+            var relative = RelativeBytes(path);
+            first ??= relative;
+            if (!relative.AsSpan().SequenceEqual(first))
+            {
+                result[Pair(first)] = key;
+                result[Pair(relative)] = key;
+            }
+        }
+        return result;
+
+        static byte[] RelativeBytes(string path) => Encoding.UTF8.GetBytes(path[(path.IndexOf('/') + 1)..]);
+        static (uint, uint) Pair(byte[] relative) =>
+            (XxHash.Hash32(relative, CollisionSeed), XxHash.Hash32(relative, SeedItem));
+    }
+
+    internal IVfsPathIndex ForPackage(string package) => new PackageIndex(this, package + "/");
+
+    private sealed class PackageIndex(PathHashIndex index, string prefix) : IVfsPathIndex
+    {
+        public string? Lookup(uint key, uint? item) => index.Lookup(key, item, prefix);
+    }
+
+    /// <summary>Resolves a VFS name, including alternate keys for colliding relative paths.</summary>
+    public string? Lookup(uint key, uint? item) => Lookup(key, item, null);
+
+    private string? Lookup(uint key, uint? item, string? prefix)
+    {
+        var match = LookupCanonical(key, item, prefix);
+        if (match is null && item is uint expected && _collisionKeys.Value.TryGetValue((key, expected), out var canonical))
+        {
+            return LookupCanonical(canonical, expected, prefix);
+        }
+        return match;
+    }
+
+    private string? LookupCanonical(uint key, uint? item, string? prefix)
+    {
+        var match = LookupPrimary(key, item);
+        if (match is not null && (prefix is null || match.StartsWith(prefix, StringComparison.Ordinal)))
         {
             return match;
         }
@@ -200,10 +263,19 @@ public sealed class PathHashIndex : IVfsPathIndex
         {
             if (LookupPath(_ovfDir[low], OverflowGid(low), _ovfOff[low], item) is { } path)
             {
-                return path;
+                if (prefix is not null && path.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return path;
+                }
+                // When a whole key spills into overflow, directory IDs can change on
+                // rebuild. Match the builder's ordinal choice for a primary entry.
+                if (match is null || string.CompareOrdinal(path, match) < 0)
+                {
+                    match = path;
+                }
             }
             low += 1;
         }
-        return null;
+        return match;
     }
 }
