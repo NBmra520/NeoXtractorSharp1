@@ -2,6 +2,7 @@ using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Infrastructure;
 using NeoXtractor.Gui.Filter;
 using NeoXtractor.Gui.Models;
+using NeoXtractor.Gui.Workers;
 
 namespace NeoXtractor.Gui.Archives;
 
@@ -56,9 +57,9 @@ internal sealed class ArchivePreviewController(
         var handle = row.Handle;
         try
         {
-            var (entry, hasBipedHead) = await session.RunAsync((_, token) =>
+            var (entry, hasBipedHead) = await session.RunAsync((reader, token) =>
             {
-                var decoded = handle.Decode();
+                var decoded = reader is RemoteArchiveReader remote ? remote.Decode(row.Row, token) : handle.Decode();
                 token.ThrowIfCancellationRequested();
                 return (decoded, ArchiveEntryFilter.ContainsBipedHead(decoded.Data));
             }, cancellationToken);

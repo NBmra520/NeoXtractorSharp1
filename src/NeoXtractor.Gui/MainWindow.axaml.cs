@@ -23,6 +23,7 @@ using NeoXtractor.Gui.Utils;
 using NeoXtractor.Gui.Viewers;
 using NeoXtractor.Gui.ViewModels;
 using NeoXtractor.Gui.Views;
+using NeoXtractor.Gui.Workers;
 
 namespace NeoXtractor.Gui;
 
@@ -45,7 +46,7 @@ public partial class MainWindow : Window
 
     private IArchiveReader? CurrentArchive => _session?.Reader;
     private bool IsArchiveBusy =>
-        _closingRequested || _closeApproved || _loading || _scanningFilter || _exportProgress.IsActive ||
+        _closingRequested || _closeApproved || _loading || _scanningFilter ||
         !_archiveOperation.IsCompleted || !_archiveUnloadTask.IsCompleted;
 
     private GameConfig? _config;
@@ -54,7 +55,7 @@ public partial class MainWindow : Window
     private readonly ArchiveExportController _export = new();
     private bool _listLocked;
     private bool _suppressConfigChange;
-    private readonly ArchiveExportProgress _exportProgress;
+    private TaskManagerWindow? _taskManager;
     private EntryRow? _currentRow;
     private readonly ArchivePreviewController _previewLoader;
 
@@ -64,7 +65,6 @@ public partial class MainWindow : Window
         _previewLoader = new ArchivePreviewController(
             (session, row) => ReferenceEquals(_session, session) && !IsArchiveBusy && _entries.Contains(row),
             ApplyReloadedEntry);
-        _exportProgress = new ArchiveExportProgress(ExportProgressPanel, ExportProgressBar, ExportProgressText);
         _entries.FiltersChanged += OnFiltersChanged;
         DataContext = _entries;
     }
@@ -97,13 +97,20 @@ public partial class MainWindow : Window
                 LoadProgressText.Text = "Cancelling…";
                 cancellation.Cancel();
             }
-            else if (_exportProgress.IsActive)
-            {
-                CancelButton.IsEnabled = false;
-                _exportProgress.ShowCancelling();
-                _export.Cancel();
-            }
         };
+        _export.Changed += UpdateTaskCount;
+        TasksButton.Click += (_, _) => ShowTaskManager();
+        CheckFilteredButton.Click += (_, _) =>
+        {
+            _entries.SetChecked(_entries.Matches, true);
+            UpdateEntryCount();
+        };
+        ClearCheckedButton.Click += (_, _) =>
+        {
+            _entries.ClearChecked();
+            UpdateEntryCount();
+        };
+        ExtractCheckedButton.Click += async (_, _) => await ExtractRowsAsync(_entries.CheckedRows.ToList());
         ExtractAllButton.Click += async (_, _) => await ExtractAllAsync(false);
         ExtractFilteredButton.Click += async (_, _) => await ExtractAllAsync(true);
         Preview.ExportRequested += async () =>
@@ -406,6 +413,8 @@ public partial class MainWindow : Window
         {
             var session = await ArchiveSession.OpenAsync(path, _config, cancellation.Token);
             _session = session;
+            if (session.Reader is RemoteArchiveReader remote)
+                Log.Info($"Archive worker PID {remote.WorkerProcessId}: {path}");
             cancellation.Token.ThrowIfCancellationRequested();
             Preview.SetArchive(session.Reader, session.GameId);
             _entries.SetEntries(session.Reader, _config);
@@ -413,10 +422,20 @@ public partial class MainWindow : Window
 
             var expandWwise = _config?.WwiseEventMap == true && ArchiveScan.IsWwiseArchive(path) &&
                 session.Reader is IPathMappedArchive { Mapping: not null };
+            if (!expandWwise)
+            {
+                SetListLocked(false);
+                ExtractButtonsPanel.IsVisible = true;
+                ExtractAllButton.IsEnabled = false;
+                ExtractFilteredButton.IsEnabled = false;
+                ExtractCheckedButton.IsEnabled = false;
+            }
             var scanRows = ArchiveScan.Plan(session.Reader, _entries, expandWwise);
             LoadingProgressBar.IsIndeterminate = false;
             LoadingProgressBar.Maximum = Math.Max(1, scanRows.Length);
             var total = scanRows.Length;
+            var lastApplied = 0;
+            var lastRefresh = Environment.TickCount64;
             if (total > 0)
             {
                 LoadProgressText.Text = $"Scanning entries · 0 / {total:N0}";
@@ -425,6 +444,13 @@ public partial class MainWindow : Window
                     {
                         if (ReferenceEquals(_loadCancellation, cancellation) && !cancellation.IsCancellationRequested)
                         {
+                            if (!expandWwise && Environment.TickCount64 - lastRefresh >= 400)
+                            {
+                                for (; lastApplied < Math.Min(done, scanRows.Length); lastApplied++)
+                                    UpdateRowAfterLoad(scanRows[lastApplied]);
+                                RefreshVisibleRows();
+                                lastRefresh = Environment.TickCount64;
+                            }
                             LoadingProgressBar.Value = done;
                             LoadProgressText.Text = $"Scanning entries · {done:N0} / {total:N0}";
                         }
@@ -477,6 +503,9 @@ public partial class MainWindow : Window
             else if (CurrentArchive is not null)
             {
                 ExtractButtonsPanel.IsVisible = true;
+                ExtractAllButton.IsEnabled = true;
+                ExtractFilteredButton.IsEnabled = true;
+                ExtractCheckedButton.IsEnabled = _entries.CheckedCount > 0;
                 UnloadNpkMenuItem.IsEnabled = true;
                 Dispatcher.UIThread.Post(OnFiltersChanged);
             }
@@ -642,6 +671,26 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnFileCheckClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox { DataContext: EntryRow row })
+        {
+            _entries.SetChecked([row], !row.IsChecked);
+            UpdateEntryCount();
+            e.Handled = true;
+        }
+    }
+
+    private void OnFolderCheckClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox { DataContext: ArchiveDirectoryRow folder })
+        {
+            _entries.SetFolderChecked(folder, folder.IsChecked != true);
+            UpdateEntryCount();
+            e.Handled = true;
+        }
+    }
+
     private void OnFolderToggleClick(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: ArchiveDirectoryRow folder })
@@ -661,7 +710,7 @@ public partial class MainWindow : Window
 
     private void SetFolderExpanded(ArchiveDirectoryRow folder, bool expanded)
     {
-        if (!_listLocked && !IsArchiveBusy && _entries.SetExpanded(folder, expanded))
+        if (!_listLocked && _entries.SetExpanded(folder, expanded))
         {
             UpdateTreeProjection(folder);
         }
@@ -714,7 +763,8 @@ public partial class MainWindow : Window
         var source = e.Source as Visual;
         if ((source as ListBoxItem ?? source?.FindAncestorOfType<ListBoxItem>())?.DataContext is ArchiveDirectoryRow folder)
         {
-            if (source is not Button && source?.FindAncestorOfType<Button>() is null)
+            if (source is not Button && source?.FindAncestorOfType<Button>() is null &&
+                source is not CheckBox && source?.FindAncestorOfType<CheckBox>() is null)
             {
                 SetFolderExpanded(folder, !folder.IsExpanded);
                 e.Handled = true;
@@ -915,59 +965,36 @@ public partial class MainWindow : Window
             return;
         }
 
-        await (_archiveOperation = RunExportAsync(session, plan, root));
-        if (!_closingRequested)
-        {
-            RefreshVisibleRows();
-        }
-    }
-
-    private async Task RunExportAsync(ArchiveSession session, ArchiveExportPlan plan, string root)
-    {
-        var progress = BeginExport(plan.Title, plan.Items.Length);
-        IReadOnlyList<string> failures;
         try
         {
-            failures = await _export.RunAsync(session, plan, root, progress);
+            await _export.EnqueueAsync(session, plan, root);
+            if (!_closingRequested) ShowTaskManager();
         }
-        finally
+        catch (Exception exception)
         {
-            EndExport();
-        }
-
-        if (failures.Count > 0 && !_closingRequested)
-        {
-            var details = string.Join("\n", failures.Take(3));
-            await WindowDialogs.ShowMessageAsync(this, "Export failed",
-                $"{failures.Count} file(s) or audio track(s) could not be exported.\n{details}", okOnly: true);
+            Log.Error($"Could not queue export: {exception.Message}");
+            if (!_closingRequested)
+                await WindowDialogs.ShowMessageAsync(this, "Export", exception.Message, okOnly: true);
         }
     }
 
-    private IProgress<ArchiveExportUpdate> BeginExport(string title, int total)
+    private void ShowTaskManager()
     {
-        var progress = _exportProgress.Begin(title, total);
-        EntryCountText.IsVisible = false;
-        CancelButton.IsEnabled = true;
-        CancelButton.IsVisible = true;
-        SetArchiveControlsEnabled(false);
-        UnloadNpkMenuItem.IsEnabled = false;
-        ExtractAllButton.IsEnabled = false;
-        ExtractFilteredButton.IsEnabled = false;
-        SetListLocked(true);
-        return progress;
+        if (_taskManager is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+        var window = new TaskManagerWindow(_export);
+        _taskManager = window;
+        window.Closed += (_, _) => _taskManager = null;
+        window.Show(this);
     }
 
-    private void EndExport()
+    private void UpdateTaskCount()
     {
-        _exportProgress.End();
-        EntryCountText.IsVisible = true;
-        CancelButton.IsVisible = false;
-        SetArchiveControlsEnabled(true);
-        UnloadNpkMenuItem.IsEnabled = _session is not null;
-        ExtractAllButton.IsEnabled = true;
-        ExtractFilteredButton.IsEnabled = true;
-        SetListLocked(false);
-        Dispatcher.UIThread.Post(OnFiltersChanged);
+        var active = _export.Tasks.Count(task => task.IsActive);
+        TasksButton.Content = active == 0 ? "Tasks" : $"Tasks ({active})";
     }
 
     private void SetArchiveControlsEnabled(bool enabled)
@@ -983,7 +1010,10 @@ public partial class MainWindow : Window
         var matches = _entries.Matches.Count;
         var selected = NpkFileListBox.SelectedItems?.Count ?? 0;
         var count = matches == total ? $"{total:N0} entries" : $"{matches:N0} of {total:N0} entries";
-        EntryCountText.Text = selected == 0 ? count : $"{count} · {selected:N0} selected";
+        var checkedCount = _entries.CheckedCount;
+        EntryCountText.Text = $"{count} · {checkedCount:N0} checked" + (selected == 0 ? "" : $" · {selected:N0} selected");
+        ExtractCheckedButton.Content = $"Extract Checked ({checkedCount:N0})";
+        ExtractCheckedButton.IsEnabled = !_loading && checkedCount > 0;
     }
 
     private void SetListLocked(bool locked)
@@ -1074,7 +1104,15 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if (_export.HasActiveTasks &&
+                !await WindowDialogs.ShowMessageAsync(this, "Export Tasks",
+                    "There are active export tasks. Cancel them and quit?", okOnly: false))
+            {
+                return;
+            }
             _loadCancellation?.Cancel();
+            await _export.StopAsync();
+            _taskManager?.Close();
             await Task.WhenAny(_archiveOperation);
             await UnloadNpkAsync();
             _configManager.SaveToSettings(_settings);
@@ -1090,7 +1128,7 @@ public partial class MainWindow : Window
             _closingRequested = false;
             if (!_closeApproved)
             {
-                SetListLocked(_loading || _exportProgress.IsActive);
+                SetListLocked(_loading);
             }
         }
     }
@@ -1156,7 +1194,9 @@ public partial class MainWindow : Window
         session.ReleasePreviews();
         try
         {
-            if (await ui.ShowPathMappingDialogAsync(this, idxFile, session.WwiseIndex) is { } mapping)
+            var existing = session.WwiseIndex ?? (session.Reader is RemoteArchiveReader remote
+                ? new RemoteWwiseMapping(remote) : null);
+            if (await ui.ShowPathMappingDialogAsync(this, idxFile, existing) is { } mapping)
             {
                 session.WwiseIndex = mapping;
             }

@@ -2,6 +2,7 @@ using NeoXtractor.Core;
 using NeoXtractor.Core.Archives;
 using NeoXtractor.Core.Mapping;
 using NeoXtractor.Gui.Models;
+using NeoXtractor.Gui.Workers;
 
 namespace NeoXtractor.Gui.Archives;
 
@@ -20,26 +21,10 @@ internal sealed class ArchiveSession(IArchiveReader reader, string? gameId) : IA
     public HashSet<ArchiveEntry> BipedHeadEntries { get; } = new(ReferenceEqualityComparer.Instance);
     private readonly ArchivePreviewCache _previews = new();
 
-    public static Task<ArchiveSession> OpenAsync(string path, GameConfig? config, CancellationToken token)
+    public static async Task<ArchiveSession> OpenAsync(string path, GameConfig? config, CancellationToken token)
     {
-        var gameId = config?.GameId;
-        var options = new WpkOpenOptions
-        {
-            MergeCounterpart = config?.WwiseEventMap == true,
-            // Resolved names let the initial scan skip known file types.
-            RestorePaths = true,
-            GameId = gameId,
-        };
-        return Task.Run(() =>
-        {
-            var reader = ArchiveFactory.Open(path, config?.CreateNpkReadOptions(), options);
-            if (token.IsCancellationRequested)
-            {
-                reader.Dispose();
-                token.ThrowIfCancellationRequested();
-            }
-            return new ArchiveSession(reader, gameId);
-        }, token);
+        var reader = await RemoteArchiveReader.OpenAsync(path, config, token).ConfigureAwait(false);
+        return new ArchiveSession(reader, config?.GameId);
     }
 
     public ArchiveEntry RememberPreview(EntryRow row, ArchiveEntry entry)
@@ -107,7 +92,7 @@ internal sealed class ArchiveSession(IArchiveReader reader, string? gameId) : IA
             BipedHeadEntries.Clear();
             WwiseIndex = null;
             _stopping.Dispose();
-            Reader.Dispose();
+            await Task.Run(Reader.Dispose).ConfigureAwait(false);
         }
     }
 }

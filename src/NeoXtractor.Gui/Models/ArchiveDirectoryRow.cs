@@ -16,6 +16,21 @@ public sealed class ArchiveDirectoryRow : INotifyPropertyChanged
         Indent = new Thickness(depth * 16, 0, 0, 0);
     }
 
+    internal ArchiveDirectoryRow? Parent { get; set; }
+    internal int TotalFiles { get; set; }
+    private int _checkedFiles;
+    internal int CheckedFiles
+    {
+        get => _checkedFiles;
+        set
+        {
+            if (_checkedFiles == value) return;
+            _checkedFiles = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsChecked)));
+        }
+    }
+    public bool? IsChecked => CheckedFiles == 0 ? false : CheckedFiles == TotalFiles ? true : null;
+
     public string Name { get; }
     public string Path { get; }
     public Thickness Indent { get; }
